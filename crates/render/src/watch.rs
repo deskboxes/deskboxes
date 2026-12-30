@@ -57,12 +57,14 @@ pub struct Captured {
     told: bool,
 }
 
+const BUFFERS: i32 = 2;
+
 impl Captured {
     fn new(gpu: &Gpu, hwnd: HWND, news: impl Fn() + Send + 'static) -> R<Captured> {
         let device: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&gpu.dev.cast::<IDXGIDevice>()?)?.cast()? };
         let item: GraphicsCaptureItem = unsafe { windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?.CreateForWindow(hwnd)? };
         let size = item.Size()?;
-        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&device, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size)?;
+        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&device, DirectXPixelFormat::B8G8R8A8UIntNormalized, BUFFERS, size)?;
         let session = pool.CreateCaptureSession(&item)?;
         session.SetIsBorderRequired(false)?;
         if session.IsBorderRequired()? {
@@ -80,7 +82,10 @@ impl Captured {
 
     fn look(&self, gpu: &Gpu) -> R<Option<Desk>> {
         let (mut last, mut changed) = (None, Some(vec![]));
-        while let Ok(f) = self.pool.TryGetNextFrame() {
+        // Drain at most one pool. On a busy display Windows can refill buffers as fast
+        // as we release them. The next FrameArrived wakes us for any newer pictures.
+        for _ in 0..BUFFERS {
+            let Ok(f) = self.pool.TryGetNextFrame() else { break };
             changed = changed.zip(self.changed(&f)).map(|(mut all, more)| {
                 all.extend(more);
                 all
@@ -91,8 +96,9 @@ impl Captured {
         let size = f.ContentSize()?;
         if size != self.size.get() {
             // (Another resolution: the next picture has it.)
+            drop(f);
+            self.pool.Recreate(&self.device, DirectXPixelFormat::B8G8R8A8UIntNormalized, BUFFERS, size)?;
             self.size.set(size);
-            self.pool.Recreate(&self.device, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size)?;
             return Ok(None);
         }
         if changed.as_ref().is_some_and(|c| c.is_empty()) {

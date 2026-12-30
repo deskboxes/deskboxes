@@ -868,31 +868,35 @@ impl Surface {
             match hwnd {
                 Some(h) => {
                     let t = gpu.dcomp.CreateTargetForHwnd(h, true)?;
-                    self._target.SetRoot(None::<&IDCompositionVisual>)?;
-                    self.visual.SetOffsetX2(-offset.0 as f32)?;
-                    self.visual.SetOffsetY2(-offset.1 as f32)?;
-                    t.SetRoot(&self.visual)?;
-                    self.elsewhere = Some(t);
-                    if let Some((scale, f)) = still {
+                    // Finish the replacement before detaching the desktop. A failed allocation
+                    // or draw must leave the live surface where it was.
+                    let picture = if let Some((scale, f)) = still {
                         let v = gpu.dcomp.CreateVisual()?;
                         let s = gpu.dcomp.CreateSurface(self.w.max(1), self.h.max(1), DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED)?;
-                        let mut off = POINT::default();
-                        let dc: ID2D1DeviceContext = s.BeginDraw(None, &mut off)?;
-                        dc.SetTransform(&Matrix3x2 { M11: scale, M12: 0.0, M21: 0.0, M22: scale, M31: off.x as f32, M32: off.y as f32 });
-                        dc.Clear(Some(&Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
-                        dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-                        let r = f(&Dc::now(&dc));
-                        let e = end_draw(dc, &s);
-                        if r.and(e).is_ok() {
-                            v.SetContent(&s)?;
-                            self._target.SetRoot(&v)?;
-                            self.still = Some((v, s));
-                        }
+                        Self::draw_in(&s, None, scale, |dc, _| f(&Dc::now(dc)))?;
+                        v.SetContent(&s)?;
+                        Some((v, s))
+                    } else {
+                        None
+                    };
+                    match &picture {
+                        Some((v, _)) => self._target.SetRoot(v)?,
+                        None => self._target.SetRoot(None::<&IDCompositionVisual>)?,
                     }
+                    let moved = self.visual.SetOffsetX2(-offset.0 as f32)
+                        .and_then(|_| self.visual.SetOffsetY2(-offset.1 as f32))
+                        .and_then(|_| t.SetRoot(&self.visual));
+                    if let Err(e) = moved {
+                        let _ = self.retarget(gpu, None, (0, 0), None);
+                        return Err(e);
+                    }
+                    self.elsewhere = Some(t);
+                    self.still = picture;
                 }
                 None => {
                     if let Some(t) = self.elsewhere.take() {
-                        t.SetRoot(None::<&IDCompositionVisual>)?;
+                        // The other window may already be gone. Still reattach to our own.
+                        let _ = t.SetRoot(None::<&IDCompositionVisual>);
                     }
                     self.still = None;
                     self.visual.SetOffsetX2(0.0)?;
@@ -907,17 +911,8 @@ impl Surface {
     /// Draw what its own window shows while the surface is elsewhere (see `retarget`) again.
     pub fn redraw_still(&self, gpu: &Gpu, scale: f32, f: &dyn Fn(&Dc) -> R<()>) -> R<()> {
         let Some((_, s)) = self.still.as_ref() else { return Ok(()) };
-        unsafe {
-            let mut off = POINT::default();
-            let dc: ID2D1DeviceContext = s.BeginDraw(None, &mut off)?;
-            dc.SetTransform(&Matrix3x2 { M11: scale, M12: 0.0, M21: 0.0, M22: scale, M31: off.x as f32, M32: off.y as f32 });
-            dc.Clear(Some(&Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
-            dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-            let r = f(&Dc::now(&dc));
-            end_draw(dc, s)?;
-            r?;
-            gpu.commit()
-        }
+        Self::draw_in(s, None, scale, |dc, _| f(&Dc::now(dc)))?;
+        gpu.commit()
     }
 
     /// Draw all of the surface, or one `part` of it (px): `f` draws the scene as for all of it, what
@@ -1169,6 +1164,29 @@ mod tests {
     use windows::Win32::Graphics::Direct3D11on12::D3D11On12CreateDevice;
     use windows::Win32::Graphics::Direct3D12::*;
     use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+
+    #[test]
+    fn a_failed_desktop_picture_does_not_move_the_live_surface() {
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let gpu = Gpu::again(true).unwrap();
+            let window = || CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), None, WS_POPUP, 0, 0, 64, 64, None, None, None, None).unwrap();
+            let (desktop, above) = (window(), window());
+            let mut s = Surface::new(&gpu, desktop, 64, 64, false).unwrap();
+            let fail = |_: &Dc| Err(windows::Win32::Foundation::E_FAIL.into());
+            assert!(s.retarget(&gpu, Some(above), (2, 4), Some((1.0, &fail))).is_err());
+            assert!(s.elsewhere.is_none() && s.still.is_none());
+            gpu.commit_and_wait().unwrap();
+            s.retarget(&gpu, Some(above), (2, 4), Some((1.0, &|_| Ok(())))).unwrap();
+            assert!(s.elsewhere.is_some() && s.still.is_some());
+            s.retarget(&gpu, None, (0, 0), None).unwrap();
+            assert!(s.elsewhere.is_none() && s.still.is_none());
+            drop(s);
+            DestroyWindow(above).unwrap();
+            DestroyWindow(desktop).unwrap();
+        }
+    }
 
     /// A widget's part is drawn again somewhere else in graphics memory each time: its text must not move
     /// up or down by that. (The weather's second day stood at 225.5 and jumped.)

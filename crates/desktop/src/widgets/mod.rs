@@ -57,6 +57,7 @@ use std::time::Instant;
 use windows::Win32::Graphics::Direct2D::ID2D1CommandList;
 
 pub const T_WIDGET: usize = 62;
+pub const T_WIDGET_VISIBILITY: usize = 77;
 
 pub const KINDS: [&str; 15] = ["bluetooth", "clock", "calendar", "weather", "photos", "stocks", "notes", "todo", "system", "media", "ai", "controls", "clipboard", "screentime", "github"];
 
@@ -1112,17 +1113,18 @@ impl App {
     }
 
     /// The materials of `widgets_here`, and of the sidebar.
-    pub fn widget_materials(&self) -> Vec<r::Material> {
-        let side = Widget { kind: "sidebar".into(), opts: self.layout.sidebar.look.clone(), ..Default::default() };
-        let mut all: Vec<r::Material> = vec![];
-        for w in self.widgets_here().chain(self.layout.sidebar.on.then_some(&side)) {
-            if let Ground::Made(m) = self.widget_ground(w) {
-                if !all.contains(&m) {
-                    all.push(m);
-                }
+    pub fn widget_materials(&self) -> impl Iterator<Item = r::Material> + '_ {
+        let made = |w: &Widget| match self.widget_ground(w) {
+            Ground::Made(m) => Some(m),
+            _ => None,
+        };
+        let side = std::iter::once_with(move || {
+            if !self.sidebar_here() {
+                return None;
             }
-        }
-        all
+            made(&Widget { kind: "sidebar".into(), opts: self.layout.sidebar.look.clone(), ..Default::default() })
+        }).flatten();
+        self.widgets_here().filter_map(made).chain(side)
     }
 
     /// Include neighboring pages during slides, but only on the monitor that can show them.
@@ -2449,13 +2451,18 @@ impl App {
         self.invalidate();
     }
 
+    /// At the start of a fade or slide the widgets coming into view still count as hidden.
+    /// Check once at the end, even if the last visible clock stopped the per-second timer.
+    pub fn widgets_after_motion(&self, seconds: f32) {
+        unsafe {
+            windows::Win32::UI::WindowsAndMessaging::SetTimer(Some(self.msg_hwnd), T_WIDGET_VISIBILITY, (seconds * 1000.0) as u32 + 20, None);
+        }
+    }
+
     /// Windows came or went over the desktop: what moves is seen now, or not any more.
     pub fn widgets_look(&mut self) {
         if self.widgets_live() || !self.wid.unseen.is_empty() {
-            self.widget_due_all(true);
-            if !self.wid.damage.is_empty() {
-                crate::anim::request_widgets();
-            }
+            self.widget_timer(true);
         }
     }
 
@@ -2465,8 +2472,8 @@ impl App {
     }
 
     /// `T_WIDGET`: what is due; only the widgets the time moved on for are drawn again.
-    pub fn widget_timer(&mut self) {
-        self.widget_due_all(false);
+    pub fn widget_timer(&mut self, visibility_changed: bool) {
+        self.widget_due_all(visibility_changed);
         if !self.wid.damage.is_empty() {
             crate::anim::request_widgets();
         }

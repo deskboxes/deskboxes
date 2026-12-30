@@ -48,6 +48,38 @@ pub const WM_APP_WALLPAPER: u32 = WM_APP + 4;
 /// Another window came to the front (see `watch_foreground`); lParam = that window.
 pub const WM_APP_FOREGROUND: u32 = WM_APP + 5;
 
+thread_local! {
+    // A shell call can pump messages while the UI thread still has App borrowed. These
+    // notifications refer to state kept elsewhere (e.g. Queue::events). Their senders
+    // suppress further wakes until the first is handled. Keep one of each until then.
+    static DEFERRED: std::cell::RefCell<Vec<(u32, WPARAM, LPARAM)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+pub fn defer(m: u32, w: WPARAM, l: LPARAM) {
+    // Never replay input, pointers or synchronous Windows requests. The two wallpaper
+    // messages have separate jobs: a picture arrived, or the compositor cleared a pane.
+    match (m, w.0) {
+        (WM_APP_EVENTS | WM_APP_DRAW | WM_APP_FOREGROUND | WM_APP_DEVICE_LOST | WM_APP_GLASS | WM_APP_LIVE, 0)
+        | (WM_APP_LIQUID | WM_APP_FOCUS | WM_APP_WALLPAPER, 0 | 1) => {}
+        _ => return,
+    }
+    let _ = DEFERRED.try_with(|q| {
+        let mut q = q.borrow_mut();
+        if let Some(old) = q.iter_mut().find(|e| (e.0, e.1) == (m, w)) {
+            old.2 = l;
+        } else {
+            q.push((m, w, l));
+        }
+    });
+}
+
+/// Only after App is available again. Posting immediately would spin in the nested loop.
+pub fn resume(h: HWND) {
+    let _ = DEFERRED.try_with(|q| {
+        q.borrow_mut().retain(|&(m, w, l)| unsafe { PostMessageW(Some(h), m, w, l) }.is_err());
+    });
+}
+
 static FG_TARGET: AtomicIsize = AtomicIsize::new(0);
 
 unsafe extern "system" fn on_foreground(_: windows::Win32::UI::Accessibility::HWINEVENTHOOK, _: u32, hwnd: HWND, _: i32, _: i32, _: u32, _: u32) {

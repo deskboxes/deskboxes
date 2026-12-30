@@ -194,14 +194,22 @@ impl App {
         if theme { light >= READ || light >= dark } else { dark < READ && dark < light }
     }
 
+    /// Checked on each frame over a live wallpaper. Stop at the first match without
+    /// collecting or deduplicating the materials of every page.
+    pub fn liquid_materials(&self) -> impl Iterator<Item = Material> + '_ {
+        (!self.glass_plain)
+            .then(|| self.widget_materials().chain(self.box_materials()))
+            .into_iter()
+            .flatten()
+            .filter(|m| m.kind == Kind::Liquid)
+    }
+
     /// How much smaller than on the screen the wallpaper may be for the Glass this screen has: a
     /// clear one shows every pixel of it, one that blurs needs no more than every other. None: there is none.
     pub fn liquid_down(&self) -> Option<u32> {
-        if self.glass_plain {
-            return None;
-        }
-        let clearest = self.widget_materials().into_iter().chain(self.box_materials()).filter(|m| m.kind == Kind::Liquid).map(|m| m.clear).max()?;
-        Some(if clearest > 50 { 1 } else { 2 })
+        let mut glass = self.liquid_materials().peekable();
+        glass.peek()?;
+        Some(if glass.any(|m| m.clear > 50) { 1 } else { 2 })
     }
 
     /// The wallpaper made ready for the Glass there is (`ensure_backdrops`).

@@ -96,6 +96,11 @@ is, long lists as they scroll, and the light on a song's words, photographed as 
 python tools\checks\widgets.py
 ```
 
+For [#15](https://github.com/deskboxes/deskboxes/issues/15), run
+`python tools\checks\widgets.py showdesktop clockresume above`. The first test minimizes
+the overlay on a private desktop before it has acquired foreground focus. It checks that
+the boxes return, the clock ticks, double-click works and the sidebar opens.
+
 Settings that can get in each other's way (`tools/checks/combos.rs`): about 30,000 made-up desktops a
 minute, each with its own settings, screen, boxes, icons, widgets and search. Checked: where titles, tabs,
 icons, names, the search and the sidebar are, what a click on an icon is on, that all of it can be drawn, and
@@ -474,6 +479,11 @@ raised in `Cargo.toml` (`tools\release.ps1 -Version X` without `-Publish` writes
     the counter stopped the check still finds the newest version.
 
 ### B.20 Explorer's wallpaper and live wallpapers (2026-12-02)
+
+With several apps open, a clock showing seconds and a sidebar, click Show desktop at the
+right edge of the taskbar. Repeat with Win+D, with Boxes above windows open and with a
+hot corner configured there. Check every monitor immediately for boxes, clicks, sidebar
+and clock updates. Repeat with a moving wallpaper and after resuming from sleep.
 
 87. A still wallpaper: the desktop looks as before (boxes' glass, shadows, loose icons' labels).
     Change the wallpaper, fit and color in Settings > Personalization: the glass follows.

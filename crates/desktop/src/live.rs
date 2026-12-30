@@ -422,9 +422,9 @@ impl App {
         }
         let (view, cur) = (hide::defview(), self.cur);
         // (Above the windows, the desktop's own window is kept aside.)
-        let mine = self.above.map_or(self.hwnd, |a| a.1);
-        let mut wins = vec![(mine, self.mon)];
-        wins.extend(self.screens.iter().enumerate().filter(|(k, _)| *k != cur).map(|(_, s)| (s.hwnd, s.mon_rect)));
+        let desk = |h| self.above.filter(|a| a.0 == h).map_or(h, |a| a.1);
+        let mut wins = vec![(desk(self.hwnd), self.mon)];
+        wins.extend(self.screens.iter().enumerate().filter(|(k, _)| *k != cur).map(|(_, s)| (desk(s.hwnd), s.mon_rect)));
         for (h, m) in wins.into_iter().filter(|(h, _)| !h.is_invalid()) {
             unsafe {
                 if !IsWindow(Some(h)).as_bool() {

@@ -217,21 +217,16 @@ impl App {
     }
 
     /// The materials of the boxes on this screen's pages, of the search field and of the undo bar.
-    pub fn box_materials(&self) -> Vec<r::Material> {
+    pub fn box_materials(&self) -> impl Iterator<Item = r::Material> + '_ {
         let screen = deskboxes_core::screens::current(&self.layout);
-        let mut all = vec![];
-        for (page, b) in deskboxes_core::pages::all_boxes(&self.layout) {
-            if self.multi_screen() && deskboxes_core::screens::screen_of(&self.layout, page) != screen {
-                continue;
-            }
-            all.extend(self.box_made(b).filter(|m| !all.contains(m)));
-        }
-        if self.settings.search.field || self.settings.search.type_to_search {
-            all.extend(self.pill_look(self.light).made.filter(|m| !all.contains(m)));
-        }
+        let boxes = deskboxes_core::pages::all_boxes(&self.layout)
+            .filter(move |(page, _)| !self.multi_screen() || deskboxes_core::screens::screen_of(&self.layout, *page) == screen)
+            .filter_map(|(_, b)| self.box_made(b));
+        let search = std::iter::once_with(|| {
+            (self.settings.search.field || self.settings.search.type_to_search).then(|| self.pill_look(self.light).made).flatten()
+        }).flatten();
         // (Also while no bar is there: its copy has to be ready when one comes.)
-        all.extend(Some(self.undo_bar_made()).filter(|m| !all.contains(m)));
-        all
+        boxes.chain(search).chain(std::iter::once_with(|| self.undo_bar_made()))
     }
 
     /// Where a box's color is looked up: in the middle of its title.

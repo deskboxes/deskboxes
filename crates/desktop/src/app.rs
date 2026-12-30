@@ -1242,7 +1242,13 @@ pub enum After {
 
 pub fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
     // (None as well once the thread is on its way out.)
-    APP.try_with(|a| a.try_borrow_mut().ok().and_then(|mut g| g.as_mut().map(f))).ok().flatten()
+    let (result, target) = APP.try_with(|a| {
+        let mut slot = a.try_borrow_mut().ok()?;
+        let app = slot.as_mut()?;
+        Some((f(app), app.msg_hwnd))
+    }).ok()??;
+    events::resume(target);
+    Some(result)
 }
 
 thread_local! {
@@ -2282,10 +2288,11 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
     app.seal_source_keys();
     crate::update::start(app.paths.update.clone(), app.settings.update.auto, app.settings.update.beta);
     APP.with(|a| *a.borrow_mut() = Some(app));
+    events::resume(msg_hwnd);
 
     let mut msg = MSG::default();
     'pump: while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-        if msg.message == WM_APP_DRAW {
+        if msg.message == WM_APP_DRAW || (msg.message == events::WM_APP_LIQUID && msg.wParam.0 == 0) {
             let handle = |m: &MSG| {
                 let _ = TranslateMessage(m);
                 DispatchMessageW(m);
@@ -2516,7 +2523,7 @@ impl App {
         blurs.extend(self.widget_blurs());
         let mut want: Vec<Behind> = blurs.into_iter().filter(|b| *b >= 1).map(Behind::Blur).collect();
         // (Glass is drawn piece by piece, from the wallpaper itself.)
-        want.extend(self.widget_materials().into_iter().chain(self.box_materials()).map(|m| self.made(m)).filter(|m| m.kind != deskboxes_render::Kind::Liquid).map(Behind::Made));
+        want.extend(self.widget_materials().chain(self.box_materials()).map(|m| self.made(m)).filter(|m| m.kind != deskboxes_render::Kind::Liquid).map(Behind::Made));
         self.ensure_liquid();
         self.backdrops.retain(|k, _| want.contains(k));
         let Some((img, bg, pos, mw, mh)) = self.wall_from() else { return };
@@ -6774,6 +6781,7 @@ impl App {
                 } else if self.tucked.0 {
                     self.sel.clear();
                     self.end_rename(true);
+                    self.widgets_after_motion(0.0);
                 }
                 self.save_settings_soon();
                 self.send_settings(false, None);
@@ -10195,14 +10203,23 @@ impl App {
             String::from_utf16_lossy(&b[..n])
         };
         let desktop = matches!(class.as_str(), "Progman" | "WorkerW");
-        if desktop && self.desktop_mode {
+        if desktop && self.desktop_mode && unsafe { GetForegroundWindow() } == fg {
+            if self.above_drag.is_none() {
+                self.set_above(false);
+            }
             // Correct the ordering before refreshing widgets or the live wallpaper.
             self.check_taskbar();
+            // Let Explorer finish rearranging its children before checking their order.
+            self.live_soon(100);
+            // After Show Desktop the compositor may still show an old picture. Repaint all
+            // screens once, including the boxes and sidebar that a clock tick would skip.
+            self.draw_all_again();
             self.keys_soon();
+        } else {
+            self.live_foreground();
         }
         // (It may have covered, or uncovered, what moves.)
         self.widgets_look();
-        self.live_foreground();
         self.watch_again();
         if desktop || fg.0.is_null() {
             return;
@@ -10269,11 +10286,13 @@ impl App {
     /// icons, which are hidden. It comes to ours, so that arrows, Delete and typing to search work.
     /// Whether it is with ours now.
     fn take_keys(&self) -> bool {
-        if self.args.no_hide || self.is_above() || self.menu.is_some() || self.rename.is_some() {
+        if !self.desktop_mode || self.args.no_hide || self.above.is_some() || self.menu.is_some() || self.rename.is_some() {
             return false;
         }
         unsafe {
-            let desk = GetAncestor(hide::host(), GA_ROOT);
+            // Our surface is a child of Explorer's desktop. Avoid searching all WorkerW
+            // windows on every focus notification from any Explorer window.
+            let desk = GetAncestor(self.hwnd, GA_ROOT);
             if desk.is_invalid() || GetForegroundWindow() != desk {
                 return false;
             }
@@ -10509,11 +10528,6 @@ extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
 unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESULT>> {
     // A native editor frame can arrive inside a modal loop, while App is borrowed.
     let _frame = (m == WM_APP_DRAW).then(crate::beat::frame);
-    // (At once, also where the app is busy and does not get it: what it does can run a loop of its own, as opening a
-    // Settings page does. Left counted as waiting, no frame was ever asked for again, and the desktop stood still.)
-    if m == WM_APP_DRAW && w.0 == 0 {
-        crate::anim::PENDING.store(false, std::sync::atomic::Ordering::Release);
-    }
     if m == WM_APP_DRAW && w.0 == crate::anim::EDITOR {
         if crate::anim::take_editor_frame() {
             crate::widgets::widget_edit_frame();
@@ -11161,7 +11175,8 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                         }
                     }
                     T_SAVE => app.save(),
-                    crate::widgets::T_WIDGET => app.widget_timer(),
+                    crate::widgets::T_WIDGET => app.widget_timer(false),
+                    crate::widgets::T_WIDGET_VISIBILITY => app.widget_timer(true),
                     crate::widgets::T_SIDEBAR => app.side_timer(),
                     T_SETTINGS_SYNC => app.settings_sync(),
                     T_PRIORITY => {
@@ -11356,9 +11371,9 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
             }
             WM_HOTKEY if w.0 as i32 == crate::above::HK_ABOVE => {
                 // Only over an app: on the desktop the boxes are already in front.
-                if app.is_above() || !app.desktop_in_front() {
+                if app.above.is_some() || !app.desktop_in_front() {
                     // (Several screens: the boxes of the screen the pointer is on come up.)
-                    if !app.is_above() && app.multi_screen() {
+                    if app.above.is_none() && app.multi_screen() {
                         if let Some(k) = app.screen_under_cursor() {
                             app.enter_screen(k);
                         }
@@ -11387,15 +11402,59 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
             _ => None,
         }
     });
-    // (`SetFocus` tells the window at once, inside the App's own call.)
-    if r.is_none() && matches!(m, WM_SETFOCUS | WM_KILLFOCUS) {
-        let _ = PostMessageW(Some(h), crate::events::WM_APP_FOCUS, WPARAM(0), LPARAM(0));
+    if r.is_none() {
+        // SetFocus tells the window at once, inside the App's own call.
+        if matches!(m, WM_SETFOCUS | WM_KILLFOCUS) {
+            events::defer(events::WM_APP_FOCUS, WPARAM(0), LPARAM(0));
+        } else {
+            events::defer(m, w, l);
+        }
     }
     if let After::OleDrag(paths, ghost) = after {
         with(|app| app.above_drag_begin());
         ole_drag(h, paths, ghost);
     }
     r
+}
+
+#[cfg(test)]
+mod dispatch_tests {
+    use super::*;
+    use crate::events::{resume, WM_APP_FOREGROUND, WM_APP_LIQUID, WM_APP_FOCUS};
+
+    #[test]
+    fn a_nested_loop_keeps_one_wake_per_source() {
+        unsafe {
+            let h = CreateWindowExW(WINDOW_EX_STYLE(0), windows::core::w!("STATIC"), None, WS_POPUP, 0, 0, 1, 1, None, None, None, None).unwrap();
+            let next = || {
+                let mut m = MSG::default();
+                PeekMessageW(&mut m, Some(h), WM_APP, WM_APP + 100, PM_REMOVE).as_bool().then_some((m.message, m.wParam.0, m.lParam.0))
+            };
+            APP.with_borrow_mut(|_| {
+                for i in 1..=100 {
+                    for (m, w, l) in [
+                        (WM_APP_EVENTS, 0, 0), (WM_APP_DRAW, 0, 0),
+                        (WM_APP_LIQUID, 1, 0), (WM_APP_LIQUID, 0, 0),
+                        (WM_APP_FOREGROUND, 0, i), (WM_SETFOCUS, 0, 0), (WM_LBUTTONDOWN, 0, i),
+                    ] {
+                        assert!(dispatch(h, m, WPARAM(w), LPARAM(l)).is_none());
+                    }
+                }
+            });
+            assert_eq!(next(), None);
+            resume(h);
+            resume(h);
+            assert_eq!(next(), Some((WM_APP_EVENTS, 0, 0)));
+            assert_eq!(next(), Some((WM_APP_DRAW, 0, 0)));
+            assert_eq!(next(), Some((WM_APP_LIQUID, 1, 0)));
+            assert_eq!(next(), Some((WM_APP_LIQUID, 0, 0)));
+            assert_eq!(next(), Some((WM_APP_FOREGROUND, 0, 100)));
+            assert_eq!(next(), Some((WM_APP_FOCUS, 0, 0)));
+            assert_eq!(next(), None);
+            assert!(!PeekMessageW(&mut MSG::default(), Some(h), WM_LBUTTONDOWN, WM_LBUTTONDOWN, PM_REMOVE).as_bool());
+            DestroyWindow(h).unwrap();
+        }
+    }
 }
 
 /// Give a drag our own image (the in-app ghost), in place of the generic one Windows makes.
@@ -11682,7 +11741,7 @@ fn keep_taskbar_on_top() {
                 h = GetWindow(h, GW_HWNDPREV).unwrap_or_default();
                 n += 1;
             }
-            if above && SetWindowPos(t, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE).is_ok() {
+            if above && SetWindowPos(t, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS).is_ok() {
                 log::info!("the desktop window was above the taskbar: taskbar put back on top");
             }
         }

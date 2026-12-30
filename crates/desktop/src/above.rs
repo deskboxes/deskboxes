@@ -185,8 +185,10 @@ impl App {
         }
     }
 
+    /// Only the screen whose surface was moved. While drawing the others, their icons and
+    /// widgets stay on their own desktops.
     pub fn is_above(&self) -> bool {
-        self.above.is_some()
+        self.above.is_some_and(|(hw, _, _)| hw == self.hwnd)
     }
 
     /// How far the windows behind are dimmed (0..dim).
@@ -203,8 +205,8 @@ impl App {
     }
 
     pub fn above_animating(&self) -> bool {
-        self.above.as_ref().map(|(_, _, t0)| t0.gone() < DIM_S).unwrap_or(false)
-            || self.above_undim.map(|(_, t0)| t0.gone() < DIM_S).unwrap_or(false)
+        self.is_above() && (self.above.is_some_and(|(_, _, t0)| t0.gone() < DIM_S)
+            || self.above_undim.is_some_and(|(_, t0)| t0.gone() < DIM_S))
     }
 
     /// The desktop is in front (it, or our surface, has the focus), or no app window is open on
@@ -360,20 +362,26 @@ impl App {
     }
 
     pub fn toggle_above(&mut self) {
-        let on = !self.is_above();
-        self.set_above(on);
+        self.set_above(self.above.is_none());
     }
 
     pub fn set_above(&mut self, on: bool) {
-        if on == self.is_above() {
+        if on == self.above.is_some() {
+            return;
+        }
+        // A search or undo can switch screens without moving the pointer. Return the
+        // visual and the cached backdrops to the screen that lent them.
+        if let Some((hw, _, _)) = self.above.filter(|(hw, _, _)| *hw != self.hwnd) {
+            if let Some(k) = self.screen_of_hwnd(hw) {
+                let cur = self.cur;
+                self.use_screen(k);
+                self.set_above(false);
+                self.use_screen(cur);
+            }
             return;
         }
         if on {
             let t0 = Instant::now();
-            self.front_back();
-            // The windows behind, as they are now: the boxes' backdrop while above them (in place
-            // of the wallpaper, which is not behind them now).
-            self.above_backdrops();
             let Some((sw, sh)) = self.surf.as_ref().map(|s| (s.w as i32, s.h as i32)) else { return };
             // Over the work area only: the taskbar stays in front (a window as big as the screen
             // is taken for a full-screen app and the taskbar goes behind it, uncovering the parts
@@ -406,30 +414,30 @@ impl App {
             };
             let Ok(hw) = hw else {
                 log::warn!("boxes above windows: no window");
-                self.restore_backdrops();
                 return;
             };
+            self.front_back();
+            // The windows behind, as they are now, in place of the wallpaper.
+            self.above_backdrops();
             // What only the desktop shows is put away first.
             self.end_rename(true);
             self.set_tucked(false);
             self.side_shut();
             // The desktop keeps showing the wallpaper, its icons and widgets meanwhile.
-            let surf = self.surf.take();
-            let r = match surf.as_ref() {
-                Some(_) => {
-                    let mut s = surf.unwrap();
-                    let r = self.as_desktop(|a| s.retarget(&a.gpu, Some(hw), off, Some((a.scale, &|dc| a.paint_still(dc)))));
-                    self.surf = Some(s);
-                    r
-                }
-                None => return,
+            let r = if let Some(mut surf) = self.surf.take() {
+                let result = self.as_desktop(|a| surf.retarget(&a.gpu, Some(hw), off, Some((a.scale, &|dc| a.paint_still(dc)))));
+                self.surf = Some(surf);
+                result
+            } else {
+                Err(E_UNEXPECTED.into())
             };
             if let Err(e) = r {
-                log::warn!("boxes above windows: {e}");
                 unsafe {
                     let _ = DestroyWindow(hw);
                 }
                 self.restore_backdrops();
+                self.draw_failed(&e);
+                self.invalidate();
                 return;
             }
             self.above_off = off;
@@ -442,11 +450,14 @@ impl App {
             self.hover = None;
             // Its first frame is there before the window is: shown first, it had the desktop's last
             // one, icons and widgets, for a moment.
-            self.draw_now();
+            if !self.draw_now() {
+                self.set_above(false);
+                return;
+            }
             unsafe {
                 let _ = windows::Win32::System::Ole::RegisterDragDrop(hw, &crate::droptarget::DropTarget::create(hw));
                 let _ = ShowWindow(hw, SW_SHOW);
-                let _ = SetForegroundWindow(hw);
+                self.above_had_front = SetForegroundWindow(hw).as_bool();
                 let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(hw));
             }
             log::info!("boxes above windows: up in {:.1} ms", t0.elapsed().as_secs_f64() * 1000.0);
@@ -467,7 +478,7 @@ impl App {
             self.hwnd = desk;
             if let Some(surf) = self.surf.as_mut() {
                 if let Err(e) = surf.retarget(&self.gpu, None, (0, 0), None) {
-                    log::warn!("boxes above windows: back: {e}");
+                    self.draw_failed(&e);
                 }
             }
             self.above_off = (0, 0);
@@ -491,11 +502,13 @@ impl App {
     }
 
     /// A frame now, and on screen when this returns.
-    fn draw_now(&mut self) {
+    fn draw_now(&mut self) -> bool {
         self.draw();
         if let Err(e) = self.gpu.commit_and_wait() {
-            log::warn!("boxes above windows: {e}");
+            self.draw_failed(&e);
+            return false;
         }
+        self.frame_ok
     }
 
     /// The boxes' backdrops while they are above the windows: what is behind them now (the
@@ -530,18 +543,15 @@ impl App {
             return;
         };
         // (Mica shows the wallpaper, whatever is in front of it.)
-        let made: Vec<Behind> = self.widget_materials().into_iter().chain(self.box_materials()).map(Behind::Made).collect();
-        let mut blurs: Vec<i32> = self.layout.boxes.iter().map(|b| b.style.blur as i32).collect();
-        blurs.push(self.settings.default_style.blur as i32);
-        blurs.sort();
-        blurs.dedup();
         let mut fresh: std::collections::HashMap<Behind, r::Bitmap> = self.backdrops.iter().filter(|(k, _)| matches!(k, Behind::Made(m) if m.kind == r::Kind::Mica)).map(|(k, b)| (*k, b.clone())).collect();
-        if blurs.iter().any(|b| *b >= 1) || !made.is_empty() {
-            let black = deskboxes_render::rgba(0, 0, 0, 1.0);
-            if let Ok(base) = self.gpu.wallpaper_base(Some((&behind, (mw, mh))), black, 2, mw, mh, self.backdrop_down) {
-                for k in blurs.into_iter().filter(|b| *b >= 1).map(Behind::Blur).chain(made) {
-                    if let (false, Ok(bm)) = (fresh.contains_key(&k), self.make_behind(&base, k)) {
-                        fresh.insert(k, bm);
+        let black = deskboxes_render::rgba(0, 0, 0, 1.0);
+        if let Ok(base) = self.gpu.wallpaper_base(Some((&behind, (mw, mh))), black, 2, mw, mh, self.backdrop_down) {
+            let made = self.widget_materials().chain(self.box_materials()).map(Behind::Made);
+            let blurs = self.layout.boxes.iter().map(|b| b.style.blur as i32).chain([self.settings.default_style.blur as i32]);
+            for k in blurs.filter(|b| *b >= 1).map(Behind::Blur).chain(made) {
+                if let std::collections::hash_map::Entry::Vacant(slot) = fresh.entry(k) {
+                    if let Ok(bm) = self.make_behind(&base, k) {
+                        slot.insert(bm);
                     }
                 }
             }
@@ -562,7 +572,7 @@ impl App {
     /// Keep polling (the corner, and who is in front) while it can matter.
     pub fn above_poll(&mut self) {
         unsafe {
-            if self.is_above() || !self.settings.above.corner.is_empty() {
+            if self.above.is_some() || !self.settings.above.corner.is_empty() {
                 SetTimer(Some(self.msg_hwnd), crate::app::T_ABOVE, 120, None);
             } else {
                 let _ = KillTimer(Some(self.msg_hwnd), crate::app::T_ABOVE);
@@ -571,15 +581,23 @@ impl App {
     }
 
     /// Another app came to the front (a file opened from a box, Alt+Tab, a click on the taskbar):
-    /// put the boxes back. Our own menus and Settings keep them up. Only once our window has had
-    /// the front: the corner, reached while dragging from another app, cannot take it.
+    /// put the boxes back. Our own menus and Settings keep them up. A corner reached while
+    /// dragging from another app cannot take the foreground in the first place.
     pub fn above_check_foreground(&mut self) {
         // (Not in the middle of a drag: it goes where it was going first.)
-        if !self.is_above() || self.above_drag.is_some() {
+        let Some((hw, desk, _)) = self.above else { return };
+        if self.above_drag.is_some() {
             return;
         }
         unsafe {
             let fg = GetForegroundWindow();
+            // Show Desktop can minimize the overlay or raise its owner before the very first
+            // poll. In both cases the desktop is left with paint_still and no input (#15).
+            let desktop = !fg.is_invalid() && fg == GetAncestor(desk, GA_ROOT);
+            if IsIconic(hw).as_bool() || !IsWindowVisible(hw).as_bool() || desktop {
+                self.set_above(false);
+                return;
+            }
             let mut pid = 0u32;
             GetWindowThreadProcessId(fg, Some(&mut pid));
             let ours = !fg.0.is_null() && (pid == std::process::id() || self.host_child.as_ref().map(|c| c.id() == pid).unwrap_or(false));
@@ -603,7 +621,7 @@ impl App {
             let _ = GetCursorPos(&mut p);
         }
         // (Several screens: the corner of the screen the pointer is on.)
-        let k = if self.multi_screen() && !self.is_above() { self.screen_at(p.x, p.y).unwrap_or(self.cur) } else { self.cur };
+        let k = if self.multi_screen() && self.above.is_none() { self.screen_at(p.x, p.y).unwrap_or(self.cur) } else { self.cur };
         let m = if k == self.cur { self.mon } else { self.screens[k].mon_rect };
         let (l, t, r, b) = (p.x <= m.left + 1, p.y <= m.top + 1, p.x >= m.right - 2, p.y >= m.bottom - 2);
         // On this monitor (a monitor beside it lines up with its edges too).
@@ -623,7 +641,7 @@ impl App {
         }
         match self.corner_since {
             None => self.corner_since = Some(crate::beat::now()),
-            Some(t0) if t0.elapsed().as_millis() >= CORNER_MS && !self.is_above() => {
+            Some(t0) if t0.elapsed().as_millis() >= CORNER_MS && self.above.is_none() => {
                 self.corner_since = Some(Instant::now() + std::time::Duration::from_secs(3600));
                 if self.desktop_in_front() {
                     log::info!("boxes above windows: corner ignored (the desktop is in front)");

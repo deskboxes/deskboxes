@@ -200,17 +200,17 @@ impl App {
 
     /// The window the live wallpaper is in: Explorer's desktop window, or one behind it (before Windows 11 24H2).
     fn wall_root(&self) -> HWND {
-        self.live_root().unwrap_or_else(|| root_of(self.hwnd))
+        self.live_root().unwrap_or_else(|| root_of(self.above.map_or(self.hwnd, |a| a.1)))
     }
 
     /// Before a frame of the screen in use (`surf`): there is Glass over a live wallpaper now, or no longer.
     pub fn front_follow(&mut self, surf: &mut r::Surface) {
-        let tested = crate::app::test_desktop().is_some();
-        let wanted = self.wall_moves() && (self.desktop_mode || tested) && !self.watching.never && !self.quitting && !self.gpu.software && self.liquid_down().is_some();
         // (Above the windows it is all another window's, and the glass has the windows behind it.)
         if self.is_above() {
             return;
         }
+        let tested = crate::app::test_desktop().is_some();
+        let wanted = self.wall_moves() && (self.desktop_mode || tested) && !self.watching.never && !self.quitting && !self.gpu.software && self.liquid_materials().next().is_some();
         if !wanted {
             if self.front.is_some() {
                 self.front_leave(surf);
@@ -226,7 +226,15 @@ impl App {
         }
         let window = if self.wall_root() == root_of(self.hwnd) {
             let desk = if tested { root_of(self.hwnd) } else { hide::host() };
-            let made = Window::over(self.hwnd, desk, tested).and_then(|f| surf.move_to(&self.gpu, f.hwnd).map(|_| f));
+            let made = Window::over(self.hwnd, desk, tested).and_then(|f| {
+                if let Err(e) = surf.move_to(&self.gpu, f.hwnd) {
+                    // A commit can fail after the visual has moved. Restore it before the
+                    // temporary window goes away, including on the very first move.
+                    let _ = surf.retarget(&self.gpu, None, (0, 0), None);
+                    return Err(e);
+                }
+                Ok(f)
+            });
             match made {
                 Ok(f) => Some(f),
                 Err(e) => {
@@ -250,9 +258,12 @@ impl App {
             })
             .is_ok()
         };
+        let need_first = !panes && wall.is_none();
         self.front = Some(Front { window, clear: None, panes, wall });
         self.whole_again(surf);
-        if !panes {
+        // Returning from Boxes above windows already has the last wallpaper. Use it
+        // until the next capture arrives instead of waiting up to 200 ms on input.
+        if need_first {
             self.first_picture(surf);
         }
     }
@@ -324,7 +335,9 @@ impl App {
 
     /// A frame of the screen in use is on its way: from when on the desktop's window has nothing of ours in it.
     pub fn front_shown(&mut self) {
-        if self.front.as_ref().is_some_and(|m| m.clear.is_none() && !m.panes) {
+        // The overlay's desktop is showing a still copy. Keep it out of the capture,
+        // including when another monitor continues to use the live wallpaper.
+        if !self.is_above() && self.front.as_ref().is_some_and(|m| m.clear.is_none() && !m.panes) {
             if let Err(e) = self.gpu.commit_and_wait() {
                 log::warn!("glass over the live wallpaper: {e}");
                 return;
@@ -339,13 +352,17 @@ impl App {
 
     /// The compositor's panes are gone from the desktop.
     pub fn front_clear(&mut self) {
-        let each = |f: &mut Option<Front>| {
+        let overlay = self.above.map(|a| a.0);
+        let each = |h, f: &mut Option<Front>| {
             if let Some(f) = f.as_mut().filter(|f| f.panes) {
-                (f.panes, f.clear) = (false, Some(Instant::now()));
+                f.panes = false;
+                if Some(h) != overlay {
+                    f.clear = Some(Instant::now());
+                }
             }
         };
-        each(&mut self.front);
-        self.screens.iter_mut().for_each(|s| each(&mut s.front));
+        each(self.hwnd, &mut self.front);
+        self.screens.iter_mut().for_each(|s| each(s.hwnd, &mut s.front));
         self.watch_again();
     }
 
@@ -364,7 +381,7 @@ impl App {
     /// another window is in front, and each second).
     pub fn watch_wallpaper(&mut self) {
         let ready = |m: &Option<Front>| m.as_ref().is_some_and(|m| m.clear.is_some());
-        let wanted = !self.quitting && !self.is_above() && (ready(&self.front) || self.screens.iter().any(|s| ready(&s.front)));
+        let wanted = !self.quitting && (ready(&self.front) || self.screens.iter().any(|s| ready(&s.front)));
         if !wanted {
             self.watching.seen = None;
             if self.watching.watch.take().is_some() {
@@ -394,8 +411,8 @@ impl App {
         let (told, to) = (self.watching.told.clone(), self.msg_hwnd.0 as isize);
         told.store(false, SeqCst);
         let made = r::Watch::new(&self.gpu, root, crate::app::test_desktop().is_some(), move || {
-            if !told.swap(true, SeqCst) {
-                let _ = unsafe { PostMessageW(Some(HWND(to as _)), crate::events::WM_APP_LIQUID, WPARAM(0), LPARAM(0)) };
+            if !told.swap(true, SeqCst) && unsafe { PostMessageW(Some(HWND(to as _)), crate::events::WM_APP_LIQUID, WPARAM(0), LPARAM(0)) }.is_err() {
+                told.store(false, SeqCst);
             }
         });
         match made {

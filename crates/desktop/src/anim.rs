@@ -3,13 +3,13 @@
 //! otherwise; input-driven frames do not need it. While the display is off that wait comes back
 //! at once: the thread then keeps its own, slow time (`Paced`).
 
-use crate::events::WM_APP_DRAW;
+use crate::events::{WM_APP_DRAW, WM_APP_LIQUID};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::UI::WindowsAndMessaging::{PeekMessageW, PostMessageW, MSG, PEEK_MESSAGE_REMOVE_TYPE, PM_QS_INPUT, PM_REMOVE, WM_QUIT};
+use windows::Win32::UI::WindowsAndMessaging::{PeekMessageW, PostMessageW, MSG, PEEK_MESSAGE_REMOVE_TYPE, PM_QS_INPUT, PM_REMOVE, WM_QUIT, WM_TIMER};
 
 static ON: AtomicBool = AtomicBool::new(false);
 /// The app is closing: no more frames. (Posted frames would keep the queue from ever being empty,
@@ -80,7 +80,7 @@ fn post_frame() {
     }
 }
 
-/// A frame's message `msg` was taken from the queue: the input waiting goes first. (Posted frame
+/// A frame or wallpaper picture was taken from the queue: the input waiting goes first. (Posted frame
 /// requests come ahead of the pointer and keys, so while an animation runs at the refresh rate
 /// they would starve them: a drag would only move when the animation ends.) Some: WM_QUIT came.
 ///
@@ -96,25 +96,46 @@ pub fn input_first(msg: &MSG, handle: impl Fn(&MSG)) -> Option<MSG> {
 }
 
 fn first(msg: &MSG, mut input: impl FnMut() -> Option<MSG>, handle: impl Fn(&MSG)) -> Option<MSG> {
-    let pending = match msg.wParam.0 {
-        EDITOR => &EDITOR_PENDING,
-        PANE => &PANE_PENDING,
-        _ => &PENDING,
+    let pending = match (msg.message, msg.wParam.0) {
+        (WM_APP_LIQUID, _) => None,
+        (_, EDITOR) => Some(&EDITOR_PENDING),
+        (_, PANE) => Some(&PANE_PENDING),
+        _ => Some(&PENDING),
     };
-    pending.store(false, Ordering::Release);
-    while let Some(m) = input() {
+    if let Some(p) = pending {
+        p.store(false, Ordering::Release);
+    }
+    // A continuous stream of mouse input must let the frame through too.
+    for _ in 0..64 {
+        let Some(m) = input() else { break };
         if m.message == WM_QUIT {
             return Some(m);
         }
         handle(&m);
     }
-    // One asked for by that input is this one: not drawn twice.
-    if pending.load(Ordering::Acquire) {
-        let mut m = MSG::default();
-        while unsafe { PeekMessageW(&mut m, None, WM_APP_DRAW, WM_APP_DRAW, PM_REMOVE) }.as_bool() {
-            if m.wParam != msg.wParam {
-                handle(&m);
+    // Windows generates timers only after posted messages. A busy screen can always have
+    // the next frame queued. Give one due timer (clock, sidebar, overlay, ...) a turn.
+    let mut m = MSG::default();
+    if unsafe { PeekMessageW(&mut m, Some(msg.hwnd), WM_TIMER, WM_TIMER, PM_REMOVE) }.as_bool() {
+        if m.message == WM_QUIT {
+            return Some(m);
+        }
+        handle(&m);
+    }
+    // One asked for by that input is this one. Stop there, even if another producer
+    // has already posted its next frame. WM_QUIT passes any message filter.
+    if pending.is_some_and(|p| p.load(Ordering::Acquire)) {
+        for _ in 0..3 {
+            if !unsafe { PeekMessageW(&mut m, Some(msg.hwnd), WM_APP_DRAW, WM_APP_DRAW, PM_REMOVE) }.as_bool() {
+                break;
             }
+            if m.message == WM_QUIT {
+                return Some(m);
+            }
+            if m.wParam == msg.wParam {
+                break;
+            }
+            handle(&m);
         }
     }
     None
@@ -401,6 +422,41 @@ mod tests {
             assert_eq!(seen.get(), 3, "frames drawn during the drag");
             assert_eq!(draws(), 0, "the one asked for last is drawn once");
             let _ = DestroyWindow(h);
+        }
+    }
+
+    #[test]
+    fn a_stream_of_input_still_allows_the_next_picture() {
+        let frame = MSG { message: WM_APP_LIQUID, ..Default::default() };
+        let mut mouse = (0..1000).map(|_| MSG { message: windows::Win32::UI::WindowsAndMessaging::WM_MOUSEMOVE, ..Default::default() });
+        assert!(first(&frame, || mouse.next(), |_| {}).is_none());
+        assert!((1..1000).contains(&mouse.len()));
+    }
+
+    #[test]
+    fn a_stream_of_frames_cannot_starve_the_desktop_timers() {
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        unsafe {
+            let h = CreateWindowExW(WINDOW_EX_STYLE(0), windows::core::w!("STATIC"), None, WS_POPUP, 0, 0, 1, 1, None, None, None, None).unwrap();
+            assert_ne!(SetTimer(Some(h), 42, 10, None), 0);
+            std::thread::sleep(Duration::from_millis(50));
+            let seen = std::cell::Cell::new(false);
+            // A new picture is already queued every time we finish painting the previous one.
+            for _ in 0..10 {
+                PostMessageW(Some(h), crate::events::WM_APP_LIQUID, WPARAM(0), LPARAM(0)).unwrap();
+                let mut m = MSG::default();
+                assert!(PeekMessageW(&mut m, Some(h), 0, 0, PM_REMOVE).as_bool());
+                assert_eq!(m.message, crate::events::WM_APP_LIQUID);
+                assert!(input_first(&m, |m| {
+                    if m.message == WM_TIMER && m.wParam.0 == 42 {
+                        seen.set(true);
+                    }
+                }).is_none());
+                if seen.get() { break; }
+            }
+            KillTimer(Some(h), 42).unwrap();
+            DestroyWindow(h).unwrap();
+            assert!(seen.get(), "the clock and the overlay's focus check are both timers");
         }
     }
 

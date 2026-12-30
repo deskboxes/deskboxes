@@ -1183,6 +1183,85 @@ def part_above():
     assert np.abs(np.asarray(before).astype(int) - np.asarray(after).astype(int)).max() < 9, "not as before on the desktop"
 
 
+def part_showdesktop():
+    """Minimizing Boxes above windows returns the live desktop, even before the first focus poll (#15)."""
+    style = {"material": "Mica", "color": None, "opacity": 0.8, "blur": 18, "title_color": None, "tab_accent": None}
+    box = {"id": 2, "rect": {"x": 90, "y": 60, "w": 250, "h": 210}, "style": style,
+           "tabs": [{"id": 3, "title": "Work", "items": []}], "active_tab": 0}
+    a = App([widget(1, 420, 60, "m", "clock", seconds="1")], settings={"hide": {"double_click": True}},
+            boxes=[box], sidebar={"on": True, "pinned": False, "widgets": [widget(9, 0, 0, "l", "calendar")]},
+            args=("--no-host", "--screens", "960x640"))
+    other = None
+    try:
+        # A visible app on the private desktop, where Windows grants no foreground activation.
+        u.CreateWindowExW.restype = wt.HWND
+        u.FindWindowW.restype = wt.HWND
+        other = u.CreateWindowExW(0, "STATIC", "Other app", ct.c_ulong(0x90000000), 50, 50, 300, 240, None, None, None, None)
+        assert other
+
+        def overlay():
+            hw = u.FindWindowW("DeskboxesAbove", None)
+            pid = wt.DWORD()
+            if hw and u.IsWindowVisible(hw):
+                u.GetWindowThreadProcessId(hw, ct.byref(pid))
+                if pid.value == a.pid:
+                    return hw
+
+        time.sleep(1)
+        before = a.shot()
+        region = (100, 70, 330, 260)
+        pixels = lambda im: np.asarray(im.crop(region)).astype(int)
+        for _ in range(3):
+            assert u.PostMessageW(a.core(), 0x312, 0x4442, 0)
+            up = a.wait(overlay, "the overlay")
+            assert u.ShowWindowAsync(up, 6)   # SW_MINIMIZE, as with Show Desktop
+            a.wait(lambda: not u.IsWindow(up), "the live surface to return to the desktop", 2)
+        time.sleep(0.5)
+        after = a.shot()
+        assert np.abs(pixels(before) - pixels(after)).mean() < 3, "box missing after Show Desktop"
+        clock = (420, 60, 764, 224)
+        ticking = np.asarray(after.crop(clock)).astype(int)
+        a.wait(lambda: (np.abs(ticking - np.asarray(a.shot().crop(clock))) > 10).sum() > 20, "a clock tick", 2)
+        for hidden in (True, False):
+            a.mouse(0x203, 820, 420, 1)
+            a.mouse(0x202, 820, 420)
+            time.sleep(0.5)
+            diff = np.abs(pixels(before) - pixels(a.shot())).mean()
+            assert (diff > 4 if hidden else diff < 3), f"double-click did not change the box: {diff}"
+        side = lambda: np.asarray(a.shot().crop((800, 40, 940, 300))).astype(int)
+        closed = side()
+        a.mouse(0x200, 954, 320)
+        a.wait(lambda: np.abs(side() - closed).mean() > 4, "the sidebar to slide out", 2)
+    finally:
+        if other:
+            u.DestroyWindow(other)
+        a.close()
+
+
+def part_clockresume():
+    """The seconds start again after a clock spent a tick hidden by a double-click."""
+    a = App([widget(1, 120, 60, "m", "clock", seconds="1")], settings={"hide": {"double_click": True}},
+            args=("--no-host", "--screens", "960x640"))
+    try:
+        def clock():
+            return np.asarray(a.shot().crop((120, 60, 464, 224))).astype(int)
+
+        time.sleep(1)
+        before = clock()
+        for hidden in (True, False):
+            a.mouse(0x203, 820, 420, 1)
+            a.mouse(0x202, 820, 420)
+            time.sleep(1.6 if hidden else 0.6)
+            shown = clock()
+            if hidden:
+                assert np.abs(before - shown).mean() > 2, "clock did not hide"
+                tucked = shown
+        assert np.abs(tucked - shown).mean() > 2, "clock did not return"
+        a.wait(lambda: (np.abs(shown - clock()) > 10).sum() > 20, "a clock tick after being hidden", 2)
+    finally:
+        a.close()
+
+
 def part_connect():
     """A device is clicked: it turns until it is connected, then goes to the top, with nothing skipped."""
     ds = [DEVICES[0], DEVICES[1], {"id": "3", "name": "AirPods Pro", "kind": "headphones", "connected": False, "can": True}]

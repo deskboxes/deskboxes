@@ -52,6 +52,7 @@ impl App {
             return;
         }
         self.tucked = (on, crate::beat::now());
+        self.widgets_after_motion(TUCK_S);
         if on {
             self.sel.clear();
             self.end_rename(true);

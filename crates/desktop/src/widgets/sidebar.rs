@@ -496,6 +496,9 @@ impl App {
             self.set_widget_hover(None);
         }
         log::info!("sidebar {}", if open { "rolled out" } else { "rolled back" });
+        if !self.layout.sidebar.widgets.is_empty() {
+            self.widgets_after_motion(SLIDE_S);
+        }
         crate::anim::set(true);
         self.invalidate();
     }
