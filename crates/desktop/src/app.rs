@@ -10486,6 +10486,11 @@ extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
 unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESULT>> {
     // A native editor frame can arrive inside a modal loop, while App is borrowed.
     let _frame = (m == WM_APP_DRAW).then(crate::beat::frame);
+    // (At once, also where the app is busy and does not get it: what it does can run a loop of its own, as opening a
+    // Settings page does. Left counted as waiting, no frame was ever asked for again, and the desktop stood still.)
+    if m == WM_APP_DRAW && w.0 == 0 {
+        crate::anim::PENDING.store(false, std::sync::atomic::Ordering::Release);
+    }
     if m == WM_APP_DRAW && w.0 == crate::anim::EDITOR {
         if crate::anim::take_editor_frame() {
             crate::widgets::widget_edit_frame();

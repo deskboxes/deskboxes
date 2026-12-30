@@ -711,9 +711,15 @@ pub fn open_file(p: &Path) {
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     let f = HSTRING::from(p.as_os_str());
-    unsafe {
+    // (On a thread of its own: it takes a moment, and handles messages meanwhile.)
+    std::thread::spawn(move || unsafe {
+        use windows::Win32::System::Com::*;
+        let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
         ShellExecuteW(None, windows::core::w!("open"), PCWSTR(f.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
-    }
+        if com.is_ok() {
+            CoUninitialize();
+        }
+    });
 }
 
 /// The time in the gallery's pictures (tools/art/gallery.py): seconds after 10:09:36 on 16 October

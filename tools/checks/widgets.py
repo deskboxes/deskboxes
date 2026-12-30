@@ -545,7 +545,10 @@ def part_gives():
     """Buttons on glass come up when they are pressed and stretch after the pointer, but not a sign with nothing behind it. The widget stays, and let go beside it a button does nothing. A slider's thumb goes past the end of its line."""
     glass = {"theme": "glass", "tone": "dark", "bg": "glass", "material": "liquid", "radius": "22"}
     ws = [widget(1, 24, 24, "m", "bluetooth", **glass), widget(2, 24, 224, "m", "controls", **glass), widget(3, 384, 24, "l", "calendar", **glass), widget(4, 384, 384, "m", "notes", note="Milk", **glass)]
-    a, bad = App(ws, env={"DBX_BLUETOOTH": str(bluetooth()), "DBX_CONTROLS": str(controls())}), []
+    # (One of its own: the user's can be another one a moment later.)
+    wall = OUT / "gives-wall.png"
+    Image.new("RGB", (u.GetSystemMetrics(0), u.GetSystemMetrics(1)), (60, 80, 110)).save(wall)
+    a, bad = App(ws, env={"DBX_BLUETOOTH": str(bluetooth()), "DBX_CONTROLS": str(controls()), "DESKBOXES_WALLPAPER": str(wall)}), []
     whole = lambda: np.asarray(a.shot().convert("RGB")).astype(int)
 
     def off(p, q, area=(0, 0, 752, 572)):
@@ -575,10 +578,10 @@ def part_gives():
                 if off(rest, back) != (0, 0):
                     bad.append(f"{name}: not as before once it is let go, {off(rest, back)}")
                 continue
-            for what, p, least in (("pressed", down, size * 1.12), ("pulled to the side", side, size * 1.2)):
+            for what, p, least in (("pressed", down, size * 1.08), ("pulled to the side", side, size * 1.15)):
                 if off(rest, p)[0] < least:
                     bad.append(f"{name} {what}: only {off(rest, p)[0]} wide")
-            if off(rest, up)[1] < 26 * 1.3:
+            if off(rest, up)[1] < 26 * 1.2:
                 bad.append(f"{name} pulled down: only {off(rest, up)[1]} high")
             if max(off(rest, side)) > 90 or max(off(rest, up)) > 90:
                 bad.append(f"{name}: more moves than the button, {off(rest, side)} {off(rest, up)}")

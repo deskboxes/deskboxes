@@ -203,6 +203,9 @@ pub enum Pressed {
     Undo,
 }
 
+/// How much of what a button does in the gallery ours do: with a mouse, on something so small, all of it is too much.
+const LESS: f32 = 0.6;
+
 /// How large the light on something pressed is, for the lower of its sides, and at most.
 const LIGHT: (f32, f32) = (1.5, 160.0 / PHONE);
 
@@ -266,7 +269,7 @@ impl Press {
             all.signum() * if v > 0.2 { 0.2 + 0.1 * ((v - 0.2) / 0.1).tanh() } else { v }
         };
         let (x, y) = (pull(self.at.x - self.from.x, within.x - self.from.x), pull(self.at.y - self.from.y, within.y - self.from.y));
-        [1.0 + lift + x.abs() - y.abs(), 1.0 + lift + y.abs() - x.abs(), g.w * x, g.h * y]
+        [1.0 + LESS * (lift + x.abs() - y.abs()), 1.0 + LESS * (lift + y.abs() - x.abs()), LESS * g.w * x, LESS * g.h * y]
     }
 
     /// `dt` seconds on. False: it is still.
@@ -517,7 +520,8 @@ mod tests {
     #[test]
     fn a_button_comes_up_and_stretches_as_in_the_gallery() {
         let mut q = press(90.0 / PHONE, 70.0 / PHONE);
-        let shown = |q: &Press| (q.wide.at * 90.0, q.high.at * 70.0, q.x.at * PHONE);
+        let all = |v: f32| 1.0 + (v - 1.0) / LESS;
+        let shown = |q: &Press| (all(q.wide.at) * 90.0, all(q.high.at) * 70.0, q.x.at * PHONE);
         after(&mut q, 60);
         let (w, h, x) = shown(&q);
         assert!((w - 106.0).abs() < 1.5 && (h - 82.4).abs() < 1.5 && x == 0.0, "{w} {h} {x}");
