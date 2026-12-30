@@ -190,12 +190,14 @@ impl App {
         }
     }
 
-    /// The lines what is dragged is on, across the screen but not over it.
+    /// The lines what is dragged is on, across the screen but not over it. (A widget without a background is drawn on
+    /// them: there would be a gap with nothing in it.)
     pub fn paint_guides(&self, dc: &Dc) -> r::R<()> {
         if self.moving.guides.is_empty() {
             return Ok(());
         }
-        let Some((_, at)) = self.dragged().filter(|(who, _)| *who == self.moving.who) else { return Ok(()) };
+        let Some((who, at)) = self.dragged().filter(|(who, _)| *who == self.moving.who) else { return Ok(()) };
+        let bare = matches!(who, Moved::Widget(id) if self.widget_by_id(id).is_some_and(|w| crate::widgets::bg_of(w) == crate::widgets::Bg::None));
         let k = self.work;
         let (ar, ag, ab) = accent();
         let line = r::rgba(ar, ag, ab, 0.95);
@@ -210,7 +212,7 @@ impl App {
             };
             // (On whole pixels, and all of it on the screen at its edges.)
             let v0 = (((v - w / 2.0) * self.scale).round() * px).clamp(lo, hi.max(lo));
-            let across = v0 + w > a + 1.0 && v0 < b - 1.0;
+            let across = !bare && v0 + w > a + 1.0 && v0 < b - 1.0;
             let (s, e) = if matches!(g, Guide::V(_)) { (k.y, k.bottom()) } else { (k.x, k.right()) };
             let runs = if across { [(s, from), (to, e)] } else { [(s, e), (0.0, 0.0)] };
             for (s, e) in runs.into_iter().filter(|(s, e)| e - s > 0.5) {
