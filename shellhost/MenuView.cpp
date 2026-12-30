@@ -1085,7 +1085,10 @@ namespace dbx
                 if (auto e = o.try_as<mux::UIElement>(); e && e.Shadow()) e.Shadow(nullptr);
         });
         if (divider && primary && overflow) LookQuickActionsDivider(primary, overflow, divider, up);
-        if (rowReady && listReady) Guarded(L"menu corners", [&] { CleanCorners(bar, overflow, row); });
+        // WinUI draws a translucent edge over its own acrylic. Changing only
+        // the entries or the opening animation should leave that edge alone.
+        const bool customFrame = L.background || L.radius >= 0 || L.border >= 0 || L.Of(L"border");
+        if (rowReady && listReady && customFrame) Guarded(L"menu corners", [&] { CleanCorners(bar, overflow, row); });
         if (!L.shadow)
             for (mux::DependencyObject p = mux::Media::VisualTreeHelper::GetParent(bar); p; p = mux::Media::VisualTreeHelper::GetParent(p))
                 if (auto e = p.try_as<mux::UIElement>(); e && e.Shadow()) e.Shadow(nullptr);
