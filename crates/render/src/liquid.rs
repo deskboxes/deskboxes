@@ -727,8 +727,6 @@ pub struct Desk {
     pub(crate) frame: Option<windows::Graphics::Capture::Direct3D11CaptureFrame>,
     /// When it was so.
     pub taken: Option<std::time::Instant>,
-    /// What changed since the picture before (px). None: not known.
-    pub changed: Option<Vec<RECT>>,
 }
 
 impl Desk {
@@ -742,7 +740,7 @@ impl Desk {
     pub(crate) fn of(gpu: &Gpu, t: &ID3D11Texture2D) -> R<Desk> {
         let mut d = D3D11_TEXTURE2D_DESC::default();
         unsafe { t.GetDesc(&mut d) };
-        Ok(Desk { view: view(&gpu.dev, t, None)?, size: (d.Width, d.Height), frame: None, taken: None, changed: None })
+        Ok(Desk { view: view(&gpu.dev, t, None)?, size: (d.Width, d.Height), frame: None, taken: None })
     }
 }
 

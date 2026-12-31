@@ -192,6 +192,23 @@ pub struct Watching {
     colored: Option<Instant>,
 }
 
+impl Watching {
+    fn refused(&mut self, e: &windows::core::Error) {
+        self.watch = None;
+        self.failed = self.failed.saturating_add(1);
+        self.never = e.code() == E_ACCESSDENIED || self.failed >= TRIES;
+    }
+
+    fn picture<T>(&mut self, result: r::R<Option<T>>) -> r::R<Option<T>> {
+        match &result {
+            Ok(Some(_)) => self.failed = 0, // A usable picture, not merely a newly opened pool.
+            Err(e) => self.refused(e),
+            Ok(None) => {}
+        }
+        result
+    }
+}
+
 impl App {
     /// What a live wallpaper is behind on the screen in use, or a picture we can't read (a video, say).
     fn wall_moves(&self) -> bool {
@@ -279,7 +296,8 @@ impl App {
         while began.elapsed() < FIRST {
             if self.watching.told.load(SeqCst) {
                 self.watching.told.store(false, SeqCst);
-                let desk = self.watching.watch.as_ref().and_then(|w| w.look(&self.gpu).ok().flatten());
+                let desk = self.next_wall_frame();
+                if self.watching.watch.is_none() { break; }
                 let root = place(HWND(self.watching.root as _));
                 if let Some(Err(e)) = desk.map(|d| self.wall_moved_here(&d, root, true, surf)) {
                     log::warn!("glass over the live wallpaper: {e}");
@@ -381,7 +399,7 @@ impl App {
     /// another window is in front, and each second).
     pub fn watch_wallpaper(&mut self) {
         let ready = |m: &Option<Front>| m.as_ref().is_some_and(|m| m.clear.is_some());
-        let wanted = !self.quitting && (ready(&self.front) || self.screens.iter().any(|s| ready(&s.front)));
+        let wanted = !self.quitting && !self.watching.never && (ready(&self.front) || self.screens.iter().any(|s| ready(&s.front)));
         if !wanted {
             self.watching.seen = None;
             if self.watching.watch.take().is_some() {
@@ -420,18 +438,26 @@ impl App {
                 log::info!("glass over the live wallpaper: looking at it");
                 self.watching.watch = Some(w);
                 self.watching.root = root.0 as isize;
-                self.watching.failed = 0;
             }
             Err(e) => {
                 // (Explorer's window is another one for a moment, now and then: asked again each second. Until then there
                 // is the wallpaper as it was.)
-                self.watching.failed += 1;
-                self.watching.never = e.code() == E_ACCESSDENIED || self.watching.failed >= TRIES;
-                log::warn!("glass over the live wallpaper: it can't be looked at ({e}){}", if self.watching.never { "; Acrylic in its place" } else { "; again in a second" });
-                if self.watching.never {
-                    self.invalidate();
-                }
+                self.watching.refused(&e);
+                self.report_watch_error(&e);
             }
+        }
+    }
+
+    fn report_watch_error(&mut self, e: &windows::core::Error) {
+        log::warn!("glass over the live wallpaper: it can't be looked at ({e}){}", if self.watching.never { "; Acrylic in its place" } else { "; again in a second" });
+        if self.watching.never { self.invalidate(); }
+    }
+
+    fn next_wall_frame(&mut self) -> Option<r::Desk> {
+        let result = self.watching.watch.as_ref()?.look(&self.gpu);
+        match self.watching.picture(result) {
+            Ok(frame) => frame,
+            Err(e) => { self.report_watch_error(&e); None }
         }
     }
 
@@ -439,16 +465,7 @@ impl App {
     pub fn wall_moved(&mut self) {
         let began = Instant::now();
         self.watching.told.store(false, SeqCst);
-        let desk = match self.watching.watch.as_ref().map(|w| w.look(&self.gpu)) {
-            Some(Ok(Some(desk))) => desk,
-            Some(Err(e)) => {
-                // (Explorer restarted, or the graphics device is gone: both say so themselves.)
-                log::warn!("glass over the live wallpaper: {e}");
-                self.watching.watch = None;
-                return;
-            }
-            _ => return,
-        };
+        let Some(desk) = self.next_wall_frame() else { return };
         let root = place(HWND(self.watching.root as _));
         let colors = self.watching.colored.is_none_or(|t| t.gone() >= 1.0);
         let mut drawn = false;
@@ -609,4 +626,32 @@ fn softened(w: usize, h: usize, px: &[u8]) -> Vec<u8> {
         }
     }
     v.iter().flat_map(|c| [c[0] as u8, c[1] as u8, c[2] as u8, 255]).collect()
+}
+
+#[cfg(test)]
+mod capture_policy_tests {
+    use super::*;
+
+    #[test]
+    fn idle_polls_do_not_spend_retries_and_a_picture_recovers() {
+        let mut w = Watching { failed: TRIES - 2, ..Watching::default() };
+        for _ in 0..TRIES { w.picture::<u8>(Ok(None)).unwrap(); }
+        assert_eq!(w.failed, TRIES - 2);
+        assert!(!w.never);
+        assert_eq!(w.picture(Ok(Some(7))).unwrap(), Some(7));
+        assert_eq!(w.failed, 0);
+    }
+
+    #[test]
+    fn repeated_failed_sessions_have_the_same_limit_as_failed_opens() {
+        let mut w = Watching::default();
+        for n in 1..=TRIES {
+            assert!(w.picture::<u8>(Err(E_FAIL.into())).is_err());
+            assert_eq!(w.never, n == TRIES);
+        }
+        assert_eq!(w.failed, TRIES);
+        let mut denied = Watching::default();
+        assert!(denied.picture::<u8>(Err(E_ACCESSDENIED.into())).is_err());
+        assert!(denied.never);
+    }
 }

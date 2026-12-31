@@ -59,6 +59,30 @@ pub struct Captured {
 
 const BUFFERS: i32 = 2;
 
+/// Keep only the newest complete frame, but remember changes in any older frame we skip.
+fn newest<F>(mut next: impl FnMut() -> R<F>, mut changed: impl FnMut(&F) -> bool) -> R<Option<(F, bool)>> {
+    let (mut last, mut damage) = (None, false);
+    // A busy producer can refill as fast as frames are released; never drain beyond one pool.
+    for _ in 0..BUFFERS {
+        let frame = match next() {
+            Ok(f) => f,
+            // TryGetNextFrame returns a successful null when empty. windows-rs 0.62
+            // projects that as Error::empty() (S_OK); a failed HRESULT is *not* idle.
+            Err(e) if e.code() == S_OK => break,
+            Err(e) => return Err(e),
+        };
+        damage = damage || changed(&frame);
+        last = Some(frame);
+    }
+    Ok(last.map(|f| (f, damage)))
+}
+
+fn frame_changed<V>(told: bool, regions: impl FnOnce() -> R<V>, count: impl FnOnce(&V) -> R<u32>) -> bool {
+    // Only a *known* empty update is safe to skip. ReportOnly still provides a full
+    // picture if the optional dirty-region information isn't available.
+    !told || !matches!(regions().and_then(|v| count(&v)), Ok(0))
+}
+
 impl Captured {
     fn new(gpu: &Gpu, hwnd: HWND, news: impl Fn() + Send + 'static) -> R<Captured> {
         let device: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&gpu.dev.cast::<IDXGIDevice>()?)?.cast()? };
@@ -81,18 +105,7 @@ impl Captured {
     }
 
     fn look(&self, gpu: &Gpu) -> R<Option<Desk>> {
-        let (mut last, mut changed) = (None, Some(vec![]));
-        // Drain at most one pool. On a busy display Windows can refill buffers as fast
-        // as we release them. The next FrameArrived wakes us for any newer pictures.
-        for _ in 0..BUFFERS {
-            let Ok(f) = self.pool.TryGetNextFrame() else { break };
-            changed = changed.zip(self.changed(&f)).map(|(mut all, more)| {
-                all.extend(more);
-                all
-            });
-            last = Some(f);
-        }
-        let Some(f) = last else { return Ok(None) };
+        let Some((f, changed)) = newest(|| self.pool.TryGetNextFrame(), |f| self.changed(f))? else { return Ok(None) };
         let size = f.ContentSize()?;
         if size != self.size.get() {
             // (Another resolution: the next picture has it.)
@@ -101,7 +114,7 @@ impl Captured {
             self.size.set(size);
             return Ok(None);
         }
-        if changed.as_ref().is_some_and(|c| c.is_empty()) {
+        if !changed {
             return Ok(None);
         }
         let t: ID3D11Texture2D = unsafe { f.Surface()?.cast::<IDirect3DDxgiInterfaceAccess>()?.GetInterface()? };
@@ -116,14 +129,12 @@ impl Captured {
             let ago = (now as i128 * 10_000_000 / second as i128 - t.Duration as i128).clamp(0, 5_000_000) as u64;
             Instant::now().checked_sub(Duration::from_nanos(ago * 100))
         });
-        (desk.frame, desk.changed) = (Some(f), changed);
+        desk.frame = Some(f);
         Ok(Some(desk))
     }
 
-    /// (None: Windows does not tell.)
-    fn changed(&self, f: &Direct3D11CaptureFrame) -> Option<Vec<RECT>> {
-        let all = f.DirtyRegions().ok().filter(|_| self.told)?;
-        Some((0..all.Size().unwrap_or(0)).filter_map(|i| all.GetAt(i).ok()).map(|r| RECT { left: r.X, top: r.Y, right: r.X + r.Width, bottom: r.Y + r.Height }).collect())
+    fn changed(&self, f: &Direct3D11CaptureFrame) -> bool {
+        frame_changed(self.told, || f.DirtyRegions(), |regions| regions.Size())
     }
 }
 
@@ -134,8 +145,7 @@ impl Drop for Captured {
     }
 }
 
-/// The window photographed again and again by a thread, as fast as that goes, with what changed since the last
-/// picture (in tiles).
+/// The window photographed again and again by a thread, publishing only changed pictures.
 #[cfg(debug_assertions)]
 pub mod photographed {
     use super::*;
@@ -150,28 +160,11 @@ pub mod photographed {
     struct Shot {
         px: Sent<ID3D11Texture2D>,
         taken: Instant,
-        /// (Of all the pictures nobody looked at too.)
-        changed: Vec<RECT>,
     }
 
     pub struct Photographed {
         last: Arc<Mutex<Option<Shot>>>,
         gone: Arc<AtomicBool>,
-    }
-
-    const TILE: usize = 32;
-
-    fn changed(a: &[u8], b: &[u8], w: usize, h: usize) -> Vec<RECT> {
-        let mut got = vec![];
-        for y in (0..h).step_by(TILE) {
-            for x in (0..w).step_by(TILE) {
-                let (r, d) = ((x + TILE).min(w), (y + TILE).min(h));
-                if (y..d).any(|y| a[(y * w + x) * 4..(y * w + r) * 4] != b[(y * w + x) * 4..(y * w + r) * 4]) {
-                    got.push(RECT { left: x as i32, top: y as i32, right: r as i32, bottom: d as i32 });
-                }
-            }
-        }
-        got
     }
 
     impl Photographed {
@@ -203,8 +196,7 @@ pub mod photographed {
                     }
                     let _ = GdiFlush();
                     let px = std::slice::from_raw_parts(bits as *const u8, w * d * 4);
-                    let mut new = changed(&before, px, w, d);
-                    if !new.is_empty() {
+                    if before.as_slice() != px {
                         before.copy_from_slice(px);
                         let desc = D3D11_TEXTURE2D_DESC {
                             Width: w as u32,
@@ -221,8 +213,7 @@ pub mod photographed {
                         let _ = dev.CreateTexture2D(&desc, Some(&data), Some(&mut t));
                         let Some(t) = t else { break };
                         let mut l = to.lock().unwrap();
-                        new.extend(l.take().into_iter().flat_map(|l| l.changed));
-                        *l = Some(Shot { px: Sent(t), taken, changed: new });
+                        *l = Some(Shot { px: Sent(t), taken });
                         drop(l);
                         news();
                     }
@@ -238,7 +229,7 @@ pub mod photographed {
         pub fn look(&self, gpu: &Gpu) -> R<Option<Desk>> {
             let Some(s) = self.last.lock().unwrap().take() else { return Ok(None) };
             let mut desk = Desk::of(gpu, &s.px.0)?;
-            (desk.taken, desk.changed) = (Some(s.taken), Some(s.changed));
+            desk.taken = Some(s.taken);
             Ok(Some(desk))
         }
     }
@@ -246,6 +237,65 @@ pub mod photographed {
     impl Drop for Photographed {
         fn drop(&mut self) {
             self.gone.store(true, SeqCst);
+        }
+    }
+}
+
+#[cfg(test)]
+mod capture_policy_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    // windows-rs 0.62 maps a successful WinRT null interface to Error::empty() (S_OK).
+    // No graphics device, capture session, window or COM server is created here.
+    fn empty_frame<T>() -> R<T> { Err(windows::core::Error::empty()) }
+
+    #[test]
+    fn empty_pool_is_an_idle_poll_not_a_retry() {
+        let nul = unsafe { <Direct3D11CaptureFrame as windows::core::Type<_>>::from_abi(std::ptr::null_mut()) };
+        assert_eq!(nul.unwrap_err().code(), S_OK);
+        assert_eq!(newest(empty_frame::<u8>, |_| true).unwrap(), None);
+        let mut frames = [Ok(7u8), empty_frame()].into_iter();
+        assert_eq!(newest(|| frames.next().unwrap(), |_| true).unwrap(), Some((7, true)));
+    }
+
+    #[test]
+    fn a_failed_pool_is_not_reported_as_idle() {
+        for frames in [vec![Err(E_FAIL.into())], vec![Ok(7u8), Err(E_FAIL.into())]] {
+            let mut frames = frames.into_iter();
+            assert_eq!(newest(|| frames.next().unwrap(), |_| true).unwrap_err().code(), E_FAIL);
+        }
+    }
+
+    #[test]
+    fn unknown_region_size_does_not_hide_an_update() {
+        assert!(frame_changed(true, || Ok(()), |_| Err(E_FAIL.into())));
+        assert!(frame_changed(true, || Err::<(), _>(E_FAIL.into()), |_| unreachable!()));
+        assert!(!frame_changed(true, || Ok(0), |v| Ok(*v)));
+        assert!(frame_changed(true, || Ok(512), |v| Ok(*v)));
+    }
+
+    #[test]
+    fn disabled_dirty_reporting_does_not_query_the_platform() {
+        let calls = Cell::new(0);
+        assert!(frame_changed(false, || { calls.set(calls.get() + 1); Ok(0) }, |v| Ok(*v)));
+        assert_eq!(calls.get(), 0);
+    }
+
+    #[test]
+    fn bounded_drain_checks_metadata_only_until_damage_is_known() {
+        let (mut reads, mut queries) = (0u8, 0usize);
+        let result = newest(|| { reads += 1; Ok(reads) }, |frame| { queries += 1; *frame == 1 }).unwrap();
+        assert_eq!(result, Some((2, true))); // older dirty frame, newest clean frame
+        assert_eq!(reads as i32, BUFFERS);
+        assert_eq!(queries, 1);
+    }
+
+    #[test]
+    fn later_frame_can_still_supply_the_damage() {
+        for (next_dirty, expected) in [(2u8, true), (3, false)] {
+            let mut i = 0u8;
+            assert_eq!(newest(|| { i += 1; Ok(i) }, |f| *f == next_dirty).unwrap(), Some((2, expected)));
         }
     }
 }
