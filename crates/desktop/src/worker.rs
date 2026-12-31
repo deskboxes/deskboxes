@@ -2,6 +2,8 @@
 //! UI thread must not block on: enumeration, display names, icons, file operations, paste,
 //! clipboard, drops onto items. Results go back to the UI thread as events.
 
+mod listings;
+
 use crate::events::{post, Ev};
 use deskboxes_core::snapshot::IconImage;
 use deskboxes_core::layout::{FileId, FileMove, FileOp};
@@ -777,11 +779,10 @@ fn run(cfg: Config, rx: Receiver<Req>, ev: isize, own: WorkerTx) {
     }
     // Each folder's entries as last listed (`dir_key`; the snapshot's to begin with), the
     // folders among them that could not be listed since, and the filters they were listed with.
-    let mut listed: HashMap<String, Vec<Entry>> = HashMap::new();
+    let mut listed = listings::Listings::default();
     for (e, _) in cache.values() {
-        listed.entry(dir_key(crate::folderbox::parent_of(&e.path))).or_default().push(e.clone());
+        listed.seed(e);
     }
-    let mut unlisted: std::collections::HashSet<String> = Default::default();
     let mut types = Types::read(cfg.types.clone());
     let mut ic = IconCache {
         px: cfg.icon_px,
@@ -870,47 +871,7 @@ fn run(cfg: Config, rx: Receiver<Req>, ev: isize, own: WorkerTx) {
                     // Only the folders that changed are listed again; the others' entries are the
                     // ones last listed (unchanged entries then reuse their items, as always).
                     let scoped = !full_scan && !first && listed_with == Some((f.show_hidden, f.show_super_hidden));
-                    let mut entries = Vec::new();
-                    let mut next_listed = HashMap::with_capacity(dirs.len());
-                    let mut listed_now = 0usize;
-                    // Whether every desktop folder's icons are known (listed now or before).
-                    let mut complete = true;
-                    let mut away = false;
-                    for d in &dirs {
-                        let key = dir_key(&d.path.display().to_string());
-                        let before = listed.remove(&key);
-                        let current = scoped && !dirty.contains(&key) && !unlisted.contains(&key);
-                        let es = match before {
-                            Some(es) if current => es,
-                            before => {
-                                listed_now += 1;
-                                let (es, failed) = items::scan(std::slice::from_ref(d), f);
-                                if failed.is_empty() {
-                                    unlisted.remove(&key);
-                                    es
-                                } else {
-                                    // One that could not be listed keeps what was known of it (its
-                                    // icons are not taken for deleted and lose their boxes) and is
-                                    // listed again next time.
-                                    unlisted.insert(key.clone());
-                                    // (The one that can be on a drive not there yet; not the public
-                                    // one, which some PCs do not have or do not let us read.)
-                                    let desktop = matches!(d.source, deskboxes_core::Source::User | deskboxes_core::Source::Fixture);
-                                    away |= desktop;
-                                    let Some(es) = before else {
-                                        complete &= !desktop;
-                                        log::warn!("{}: could not be listed, and nothing is known from before", d.path.display());
-                                        continue;
-                                    };
-                                    log::warn!("{}: keeping the {} item(s) known from before", d.path.display(), es.len());
-                                    es
-                                }
-                            }
-                        };
-                        entries.extend(es.iter().cloned());
-                        next_listed.insert(key, es);
-                    }
-                    listed = next_listed;
+                    let listings::Inventory { entries, listed_now, complete, away } = listed.refresh(&dirs, f, scoped, &dirty, Instant::now);
                     listed_with = Some((f.show_hidden, f.show_super_hidden));
                     // A desktop folder away (a drive not there yet) is looked for again: after 2 s,
                     // 4 s, ... a minute.
