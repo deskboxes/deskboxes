@@ -396,15 +396,15 @@ impl App {
 
     /// One waiting snapshot icon onto the GPU.
     fn upload_icon(&mut self, id: u32) {
-        if !self.uploads.remove(&id) {
-            return;
-        }
-        if let Some(img) = self.icon_imgs.get(&id) {
-            match self.gpu.bitmap(img) {
-                Ok(b) => {
-                    self.bitmaps.insert(id, b);
-                }
-                Err(e) => log::warn!("icon upload: {e}"),
+        let (images, gpu) = (&self.icon_imgs, &self.gpu);
+        let Some((result, arm)) = self.upload_retries.attempt(&mut self.uploads, id, ||
+            images.get(&id).map(|img| gpu.bitmap(img)).transpose()) else { return };
+        match result {
+            Ok(Some(bitmap)) => { self.bitmaps.insert(id, bitmap); }
+            Ok(None) => {}
+            Err(e) => {
+                log::warn!("icon upload: {e}");
+                if arm { self.draw_later(); }
             }
         }
     }
@@ -2759,5 +2759,62 @@ mod audit_commit {
         let retry = commit_frame(first.is_ok(), true, || { attempts += 1; Ok::<_, &str>(()) });
         let still = commit_frame(retry.is_ok(), true, || { attempts += 1; Ok::<_, &str>(()) });
         assert_eq!((first.is_err(), retry.is_ok(), still.is_ok(), attempts), (true, true, true, 2));
+    }
+}
+
+/// Never put a failed ID straight back into the per-frame upload loop. One timer services the
+/// whole failed batch; independent retry budgets prevent one bad icon starving the rest.
+#[derive(Default)]
+pub struct UploadRetries {
+    waiting: std::collections::BTreeSet<u32>,
+    attempts: std::collections::BTreeMap<u32, u8>,
+}
+impl UploadRetries {
+    fn attempt<B, E>(&mut self, queue: &mut std::collections::BTreeSet<u32>, id: u32,
+        make: impl FnOnce() -> Result<Option<B>, E>) -> Option<(Result<Option<B>, E>, bool)> {
+        if !queue.remove(&id) { return None; }
+        let result = make();
+        let mut arm = false;
+        if result.is_err() {
+            let tries = self.attempts.entry(id).or_default();
+            if *tries < 3 {
+                *tries += 1;
+                arm = self.waiting.is_empty(); // existing timer will service the rest of the batch
+                self.waiting.insert(id);
+            } else {
+                self.attempts.remove(&id);
+            }
+        } else {
+            self.attempts.remove(&id);
+            self.waiting.remove(&id);
+        }
+        Some((result, arm))
+    }
+    pub fn due(&mut self, queue: &mut std::collections::BTreeSet<u32>) {
+        queue.append(&mut self.waiting);
+    }
+}
+
+#[cfg(test)]
+mod audit_upload {
+    use super::*;
+    #[test]
+    fn audit_failed_upload_waits_then_reuses_the_cpu_image_and_stops_on_persistent_failure() {
+        let mut retries = UploadRetries::default();
+        let mut queue = [17].into_iter().collect();
+        let image = vec![2_u8, 3];
+        let (failed, arm) = retries.attempt(&mut queue, 17, || Err::<Option<u8>, _>("busy")).unwrap();
+        assert!(failed.is_err() && arm && queue.is_empty());
+        retries.due(&mut queue);
+        let (bitmap, arm) = retries.attempt(&mut queue, 17, || Ok::<_, &str>(Some(image.iter().sum::<u8>()))).unwrap();
+        assert_eq!((bitmap.unwrap(), arm), (Some(5), false));
+        queue.insert(18);
+        let mut calls = 0;
+        while queue.contains(&18) && calls < 20 {
+            retries.attempt(&mut queue, 18, || { calls += 1; Err::<Option<u8>, _>("invalid") }).unwrap().0.unwrap_err();
+            assert!(queue.is_empty());
+            retries.due(&mut queue);
+        }
+        assert_eq!(calls, 4);
     }
 }

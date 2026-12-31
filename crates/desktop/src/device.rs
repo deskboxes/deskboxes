@@ -123,6 +123,7 @@ impl App {
             let _ = KillTimer(Some(self.msg_hwnd), T_REDRAW);
         }
         if self.device.lost.is_none() {
+            self.upload_retries.due(&mut self.uploads);
             self.for_each_screen(|a| a.ensure_backdrops());
             self.invalidate();
         }
@@ -224,6 +225,7 @@ impl App {
         self.clear_label_bmps_all();
         self.bitmaps.clear();
         self.uploads = self.icon_imgs.keys().copied().collect();
+        self.upload_retries = Default::default();
         let _ = self.worker.send(crate::worker::Req::KeepSizedIcons(Default::default()));
         self.views.sized.clear();
         self.views.pending.clear();

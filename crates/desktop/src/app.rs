@@ -799,6 +799,7 @@ pub struct App {
     /// Snapshot icons not on the GPU yet: a start uploads those in view before the first frame
     /// (`upload_in_view`), the rest a slice at a time while idle (`prep_more`).
     pub uploads: BTreeSet<u32>,
+    pub upload_retries: crate::draw::UploadRetries,
     /// The worker is making pictures after a scan (`Ev::PicturesPending`), and what was last
     /// asked of it to make first (a hash of the items in view).
     pub pictures_pending: bool,
@@ -1952,6 +1953,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         paint_memo: RefCell::new(None),
         bitmaps: Default::default(),
         uploads: BTreeSet::new(),
+        upload_retries: Default::default(),
         pictures_pending: false,
         pictures_asked: 0,
         icon_imgs: HashMap::new(),
@@ -5250,6 +5252,7 @@ impl App {
             self.bitmaps.clear();
             self.icon_imgs.clear();
             self.uploads.clear();
+            self.upload_retries = Default::default();
             self.views.forget_icons();
         }
         self.views.forget_texts();
