@@ -665,26 +665,94 @@ impl App {
         let same_screens = ms.len() == self.screens.len() && ms.iter().zip(&self.screens).all(|(m, s)| m.id == s.mon.id && m.rect == s.mon.rect && m.dpi == s.mon.dpi);
         let surfaces = self.surf.is_some() && self.screens.iter().enumerate().all(|(k, s)| k == self.cur || s.surf.is_some());
         if same_screens && surfaces {
-            self.work_areas_changed(ms, sig);
+            self.work_areas_changed(ms, sig, None);
+            self.grid_metrics_soon(180);
         } else {
             self.rebuild_screens(ms);
         }
     }
 
-    /// Only the work areas changed (the taskbar moved to another edge, auto-hide turned on or
-    /// off): the screens keep their windows; their grids follow the work areas and the layout is
-    /// fitted to them, so boxes and icons at an edge stay clear of the taskbar.
-    fn work_areas_changed(&mut self, ms: Vec<Monitor>, sig: String) {
-        self.cancel_drag();
-        self.end_rename(true);
-        self.widget_edit_close(true);
-        self.hide_tip();
-        self.set_above(false);
+    pub fn primary_cell_px(&self) -> (u32, u32) {
+        if self.cur == 0 { self.cell_px } else { self.screens[0].cell_px }
+    }
+
+    /// Catch generic work-area notifications and also docks that change shell spacing later or
+    /// send no notification. The slow fallback coalesces with other Windows timers, is stopped
+    /// with the display off and never queues a second shell request behind the first.
+    pub fn grid_metrics_soon(&self, ms: u32) {
+        if self.desktop_mode && !self.grid_metrics_pending && !crate::seen::display_off() {
+            unsafe { SetCoalescableTimer(Some(self.msg_hwnd), T_GRID_METRICS, ms, None, if ms >= 4000 { 600 } else { 40 }); }
+        }
+    }
+
+    pub fn grid_metrics_due(&mut self) {
+        if self.desktop_mode && !self.grid_metrics_pending && !crate::seen::display_off() {
+            // The shell enumeration STA may be waiting on an unavailable folder. This bounded,
+            // pointer-free Win32 read needs no COM and uses the existing Windows thread pool,
+            // not a dedicated polling thread or a UI-thread wait on Explorer.
+            use windows::Win32::System::Threading::{TrySubmitThreadpoolCallback, PTP_CALLBACK_INSTANCE};
+            unsafe extern "system" fn read(_: PTP_CALLBACK_INSTANCE, _: *mut std::ffi::c_void) {
+                crate::events::post(crate::events::Ev::GridMetrics(deskboxes_shell::view::icon_spacing()));
+            }
+            self.grid_metrics_pending = unsafe { TrySubmitThreadpoolCallback(Some(read), None, None) }.is_ok();
+            if !self.grid_metrics_pending { self.grid_metrics_soon(5000); }
+        }
+    }
+
+    pub fn grid_metrics_ready(&mut self, pitch: Option<(u32, u32)>) {
+        self.grid_metrics_pending = false;
+        if !crate::seen::display_off() {
+            // A work-area change may precede the new pitch by a few hundred milliseconds.
+            let changed = self.refresh_shell_grid(pitch);
+            self.grid_metrics_soon(if changed { 650 } else { 5000 });
+        }
+    }
+
+    /// Read rcWork for the existing screens, not a full GPU/topology/display-name rediscovery.
+    /// If one vanished or changed geometry, the display-change handoff owns that transition;
+    /// never persist a partially observed monitor set. Only actual changes touch the layout.
+    pub fn refresh_shell_grid(&mut self, pitch: Option<(u32, u32)>) -> bool {
+        if !self.desktop_mode || self.screens.is_empty() || self.screens.len() != self.expected_screens || self.screens_sig.is_empty() {
+            return false;
+        }
+        let Some((ms, pitch)) = changed_shell_grid(self.screens.iter().map(|s| &s.mon), self.primary_cell_px(), pitch, current_work) else { return false };
+        // A pitch-only sample can wait out an in-progress drag. Rescaling its hit grid or
+        // cancelling it under the pointer is worse than retrying after the drop.
+        let work_changed = ms.iter().zip(&self.screens).any(|(m, s)| m.work != s.mon.work);
+        if !work_changed && !matches!(self.drag, Drag::None) { return false; }
+        let sig = signature(&ms);
+        self.work_areas_changed(ms, sig, pitch);
+        true
+    }
+
+    /// Only shell geometry changed (the work area, Explorer cell pitch, or both). Keep existing
+    /// surfaces and update all affected page grids before regular icon reconciliation.
+    fn work_areas_changed(&mut self, ms: Vec<Monitor>, sig: String, pitch: Option<(u32, u32)>) {
+        let previous_screen = self.cur;
+        let pitch = pitch.map(|px| (px, ms[0].dpi.max(1)));
+        if let Some((px, _)) = pitch {
+            if self.primary_cell_px() != px {
+                log::info!("grid cell from Explorer's view: {px:?} px (was {:?})", self.primary_cell_px());
+                self.snapshot_dirty = true;
+            }
+        }
+        // A pure pitch correction changes no surface or work bounds. Preserve any open note,
+        // rename or foreground state instead of applying the work-area-change cancellation.
+        if ms.iter().zip(&self.screens).any(|(m, s)| m.work != s.mon.work) {
+            self.cancel_drag();
+            self.end_rename(true);
+            self.widget_edit_close(true);
+            self.hide_tip();
+            self.set_above(false);
+        }
         for (k, m) in ms.into_iter().enumerate() {
             self.use_screen(k);
             if self.desktop_mode {
                 self.work = work_dip(&m, self.scale);
-                self.grid = Grid::new(self.work, self.grid.cell_w, self.grid.cell_h);
+                let old = (self.grid.cell_w, self.grid.cell_h);
+                let cell = cell_dip(pitch, old);
+                self.cell_px = ((cell.0 * self.scale).round() as u32, (cell.1 * self.scale).round() as u32);
+                self.grid = Grid::new(self.work, cell.0, cell.1);
                 self.sync_roll();
             }
             self.screens[k].mon = m;
@@ -697,9 +765,10 @@ impl App {
             a.sync_roll();
             a.side_make_room();
         });
+        self.use_screen(previous_screen);
         self.layout_changed();
         self.draw();
-        log::info!("work areas changed: work area of the screen in use now {:?}", self.work);
+        log::info!("shell grid updated: work area {:?}, grid {}x{}", self.work, self.grid.cols, self.grid.rows);
     }
 
     /// A fixture screen's window was closed: as if that monitor were unplugged.
@@ -826,6 +895,50 @@ impl App {
     }
 }
 
+/// The pitch belongs to Explorer's primary desktop view (physical pixels), not the active
+/// surface. Every monitor uses the same DIP cell and its own scale to draw it.
+fn cell_dip(pitch: Option<((u32, u32), u32)>, old: (f32, f32)) -> (f32, f32) {
+    pitch.map_or(old, |((x, y), dpi)| (x as f32 * 96.0 / dpi as f32, y as f32 * 96.0 / dpi as f32))
+}
+
+/// Return a new complete geometry only on a real difference. A shell spacing read can fail
+/// transiently: still respect a valid new work area, keeping the previous pitch until retry.
+fn changed_shell_grid<'a>(
+    screens: impl Iterator<Item = &'a Monitor> + Clone, old_pitch: (u32, u32), pitch: Option<(u32, u32)>,
+    mut read: impl FnMut(&Monitor, bool) -> Option<(RECT, RECT)>,
+) -> Option<(Vec<Monitor>, Option<(u32, u32)>)> {
+    let pitch = pitch.filter(|(x, y)| (1..=4096).contains(x) && (1..=4096).contains(y));
+    let mut changed = pitch.is_some_and(|p| p != old_pitch);
+    let mut areas = vec![];
+    for (i, m) in screens.clone().enumerate() {
+        let (bounds, work) = read(m, i == 0)?;
+        if bounds != m.rect || work.left >= work.right || work.top >= work.bottom
+            || work.left < bounds.left || work.top < bounds.top || work.right > bounds.right || work.bottom > bounds.bottom {
+            return None;
+        }
+        changed |= work != m.work;
+        areas.push(work);
+    }
+    if !changed || areas.is_empty() { return None; }
+    Some((screens.zip(areas).map(|(m, work)| Monitor { work, ..m.clone() }).collect(), pitch))
+}
+
+fn current_work(m: &Monitor, primary: bool) -> Option<(RECT, RECT)> {
+    let center = POINT { x: m.rect.left + (m.rect.right - m.rect.left) / 2, y: m.rect.top + (m.rect.bottom - m.rect.top) / 2 };
+    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    unsafe {
+        let h = MonitorFromPoint(center, MONITOR_DEFAULTTONULL);
+        if h.is_invalid() || !GetMonitorInfoW(h, &mut mi).as_bool() || (mi.dwFlags & MONITORINFOF_PRIMARY != 0) != primary { return None; }
+        let (mut dx, mut dy) = (0, 0);
+        GetDpiForMonitor(h, MDT_EFFECTIVE_DPI, &mut dx, &mut dy).ok()?;
+        if dx.max(96) != m.dpi { return None; }
+    }
+    Some((mi.rcMonitor, mi.rcWork))
+}
+
+/// The cheap, display-on desktop-grid check; no new window, draw or full directory scan.
+pub const T_GRID_METRICS: usize = 78;
+
 /// The screens are looked at again (`screens_due`).
 pub const T_SCREENS: usize = 61;
 
@@ -869,5 +982,55 @@ mod audit_handoff {
         assert!(!complete_set(2, 1));
         assert!(complete_set(2, 2));
         assert!(!complete_set(0, 0));
+    }
+}
+
+#[cfg(test)]
+mod dock_geometry {
+    use super::*;
+    fn rect(l: i32, t: i32, r: i32, b: i32) -> RECT { RECT { left: l, top: t, right: r, bottom: b } }
+    fn mon(n: u32, r: RECT, w: RECT, dpi: u32) -> Monitor { Monitor { id: n.to_string(), name: String::new(), n, rect: r, work: w, dpi } }
+    fn rows(m: &Monitor, pitch: Option<(u32, u32)>, old_dip: (f32, f32), primary_dpi: u32) -> i32 {
+        let cell = cell_dip(pitch.map(|p| (p, primary_dpi)), old_dip);
+        Grid::new(work_dip(m, m.dpi as f32 / 96.0), cell.0, cell.1).rows
+    }
+
+    #[test]
+    fn exact_shell_trace_recovers_fourteenth_row_on_a_spacing_only_update() {
+        let full = rect(0, 0, 2560, 1440);
+        let work = rect(0, 0, 2560, 1392);
+        let initial = [mon(1, full, full, 96)];
+        let old = (75, 100);
+        let dip = (75.0, 100.0);
+        // Notification comes before Explorer's own list view settles, or while it is hung.
+        let (transient, pitch) = changed_shell_grid(initial.iter(), old, None, |m, _| Some((m.rect, work))).unwrap();
+        assert_eq!(rows(&transient[0], pitch, dip, 96), 13);
+        assert!(changed_shell_grid(transient.iter(), old, Some(old), |m, _| Some((m.rect, work))).is_none());
+        // No file scan, topology message or restart; the later metric read is itself a change.
+        let (updated, pitch) = changed_shell_grid(transient.iter(), old, Some((75, 98)), |m, _| Some((m.rect, work))).unwrap();
+        assert_eq!(rows(&updated[0], pitch, dip, 96), 14);
+        assert!(changed_shell_grid(updated.iter(), (75, 98), Some((75, 98)), |m, _| Some((m.rect, work))).is_none());
+        // Re-enable dock: both metrics may arrive together.
+        let (back, pitch) = changed_shell_grid(updated.iter(), (75, 98), Some(old), |m, _| Some((m.rect, full))).unwrap();
+        assert_eq!(rows(&back[0], pitch, dip, 96), 14);
+    }
+
+    #[test]
+    fn partial_topology_invalid_work_and_invalid_pitch_do_not_clobber_last_good_state() {
+        let a = rect(0, 0, 2560, 1440);
+        let b = rect(-1920, -200, 0, 880);
+        let screens = [mon(1, a, a, 144), mon(2, b, b, 96)];
+        let changed = rect(0, 0, 2560, 1392);
+        for bad in [None, Some((b, rect(-1920, -200, 0, -200))), Some((b, rect(-1930, -200, 0, 880))), Some((rect(-1900, -200, 0, 880), b))] {
+            assert!(changed_shell_grid(screens.iter(), (120, 150), Some((120, 147)), |m, _| if m.n == 1 { Some((a, changed)) } else { bad }).is_none());
+        }
+        assert!(changed_shell_grid(screens.iter(), (120, 150), Some((0, 0)), |m, _| Some((m.rect, m.work))).is_none());
+        let left_dock = rect(-1860, -176, 0, 880);
+        let (next, pitch) = changed_shell_grid(screens.iter(), (120, 150), Some((120, 147)), |m, _| if m.n == 1 { Some((a, changed)) } else { Some((b, left_dock)) }).unwrap();
+        assert_eq!(cell_dip(pitch.map(|p| (p, 144)), (80.0, 100.0)), (80.0, 98.0));
+        assert_eq!(work_dip(&next[1], 1.0), Rect::new(60.0, 24.0, 1860.0, 1056.0));
+        assert_eq!(rows(&next[1], pitch, (80.0, 100.0), 144), 10);
+        let (_, pitch) = changed_shell_grid(screens.iter(), (120, 150), Some((65535, 65535)), |m, _| Some((m.rect, if m.n == 1 { changed } else { b }))).unwrap();
+        assert_eq!(pitch, None);
     }
 }

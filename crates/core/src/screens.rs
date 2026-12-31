@@ -123,8 +123,9 @@ pub fn arrange(l: &mut MonitorLayout, present: &[Present]) -> Arranged {
         // One screen, never more: no ids (as before), and this screen owns the pages. A new
         // size (another resolution or scale, another monitor): every page refitted.
         if let Some(old) = l.screens.values().next().cloned().filter(|o| !same_size(o, &main.info)) {
+            let same_monitor = l.screens.contains_key(&main.id);
             for id in pages::ids(l) {
-                refit_page(l, id, &old, &main.info, &main.grid);
+                refit_page(l, id, &old, &main.info, &main.grid, same_monitor);
             }
         }
         l.screens.clear();
@@ -146,7 +147,7 @@ pub fn arrange(l: &mut MonitorLayout, present: &[Present]) -> Arranged {
         if let Some(old) = l.screens.get(&p.id).cloned().filter(|o| !same_size(o, &p.info)) {
             let ids: Vec<u32> = l.pages.iter().filter(|x| x.screen == p.id).map(|x| x.id).collect();
             for id in ids {
-                refit_page(l, id, &old, &p.info, &p.grid);
+                refit_page(l, id, &old, &p.info, &p.grid, true);
             }
         }
     }
@@ -158,7 +159,7 @@ pub fn arrange(l: &mut MonitorLayout, present: &[Present]) -> Arranged {
     for (home, pages) in back {
         let Some(to) = present.iter().find(|s| s.id == home) else { continue };
         for (id, from) in &pages {
-            refit_page(l, *id, from, &to.info, &to.grid);
+            refit_page(l, *id, from, &to.info, &to.grid, false);
             if let Some(p) = l.pages.iter_mut().find(|p| p.id == *id) {
                 p.screen = home.clone();
                 p.home.clear();
@@ -174,7 +175,7 @@ pub fn arrange(l: &mut MonitorLayout, present: &[Present]) -> Arranged {
     for (screen, pages) in gone {
         let mut newly = vec![];
         for (id, from) in &pages {
-            refit_page(l, *id, from, &main.info, &main.grid);
+            refit_page(l, *id, from, &main.info, &main.grid, false);
             if let Some(p) = l.pages.iter_mut().find(|p| p.id == *id) {
                 if p.home.is_empty() {
                     p.home = screen.clone();
@@ -224,8 +225,10 @@ pub fn arrange(l: &mut MonitorLayout, present: &[Present]) -> Arranged {
 
 /// Refit page `id`'s boxes and loose icons from a screen like `from` to one like `to` (grid
 /// `g`): each box keeps its size (as far as it fits) and its place across the free room, so one
-/// at an edge stays there; icons keep their place in proportion, the nearest free cell if taken.
-fn refit_page(l: &mut MonitorLayout, id: u32, from: &ScreenInfo, to: &ScreenInfo, g: &Grid) {
+/// at an edge stays there. During a taskbar or shell-grid change on the same display, loose icons
+/// keep their chosen cells (and remember a cell temporarily out of bounds). Between different
+/// monitors, resolutions or scales they retain their relative positions instead.
+fn refit_page(l: &mut MonitorLayout, id: u32, from: &ScreenInfo, to: &ScreenInfo, g: &Grid, same_monitor: bool) {
     if from == to {
         return;
     }
@@ -238,12 +241,28 @@ fn refit_page(l: &mut MonitorLayout, id: u32, from: &ScreenInfo, to: &ScreenInfo
             let (w, h) = (r.w.min(tw.w), r.h.min(tw.h));
             Rect::new(tw.x + fx * (tw.w - w), tw.y + fy * (tw.h - h), w, h)
         };
-        for b in &mut l.boxes {
-            b.rect = refit(b.rect);
+        if fw != tw || !same_monitor {
+            for b in &mut l.boxes {
+                b.rect = refit(b.rect);
+            }
+            // Widgets the same way (one at the taskbar's edge stays beside it).
+            for w in &mut l.widgets {
+                w.rect = refit(w.rect);
+            }
         }
-        // Widgets the same way (one at the taskbar's edge stays beside it).
-        for w in &mut l.widgets {
-            w.rect = refit(w.rect);
+        if same_monitor && (from.w - to.w).abs() < 0.5 && (from.h - to.h).abs() < 0.5 {
+            // Reserve every still-valid cell first. Only the icons actually cut off by a dock
+            // need temporary places. Existing homes (e.g. behind a box) have priority.
+            let mut taken: HashSet<Cell> = l.loose.values().copied().collect();
+            let outside: Vec<_> = l.loose.iter().filter(|(_, c)| c.col < 0 || c.row < 0 || c.col >= g.cols || c.row >= g.rows).map(|(k, c)| (k.clone(), *c)).collect();
+            for (k, was) in outside {
+                let temporary = layout::nearest_free(l, g, was, &taken).unwrap_or_else(|| g.nth(g.cols * g.rows - 1));
+                l.homes.entry(k.clone()).or_insert(was);
+                taken.insert(temporary);
+                l.loose.insert(k, temporary);
+            }
+            layout::settle(l, g);
+            return;
         }
         let scale = |v: i32, n: i32, m: i32| if n > 1 && m > 1 { ((v as f32) * (m - 1) as f32 / (n - 1) as f32).round() as i32 } else { v };
         let moves: Vec<(ItemKey, Cell)> = l.loose.iter().map(|(k, c)| (k.clone(), Cell { col: scale(c.col, from.cols, to.cols), row: scale(c.row, from.rows, to.rows) })).collect();
@@ -455,6 +474,122 @@ mod tests {
         arrange(&mut l, &[with_work(Rect::new(48.0, 0.0, 1872.0, 1080.0))]);
         assert_eq!(l.boxes[0].rect.x, 48.0, "{:?}", l.boxes[0].rect);
         assert_eq!(l.boxes[0].rect.y, 0.0, "{:?}", l.boxes[0].rect);
+    }
+
+    fn dock_work(id: &str, work: Rect, n: u32) -> Present {
+        let mut p = screen(id, 2560.0, 1440.0, n);
+        p.grid = Grid::new(work, 80.0, 100.0);
+        p.info.work = work;
+        p.info.cols = p.grid.cols;
+        p.info.rows = p.grid.rows;
+        p
+    }
+
+    #[test]
+    fn dock_transition_preserves_valid_cells_and_restores_displaced_icons_after_reload() {
+        let (wide, reserved) = (Rect::new(0.0, 0.0, 2560.0, 1392.0), Rect::new(0.0, 0.0, 2560.0, 1292.0));
+        let p = |r| dock_work("main", r, 1);
+        let mut l = MonitorLayout::default();
+        arrange(&mut l, &[p(wide)]);
+        let items = keys(3);
+        let stationary = Cell { col: 7, row: 10 };
+        let last = Cell { col: 7, row: 12 };
+        l.loose.insert(items[0].clone(), stationary);
+        l.loose.insert(items[1].clone(), last);
+        l.loose.insert(items[2].clone(), Cell { col: 7, row: 11 });
+        let original = l.loose.clone();
+        for _ in 0..3 {
+            arrange(&mut l, &[p(reserved)]);
+            assert_eq!(l.loose[&items[0]], stationary, "a still-valid hand-placed cell must not be scaled");
+            assert_eq!(l.loose[&items[2]], Cell { col: 7, row: 11 }, "don't evict a valid neighbour");
+            assert!(l.loose[&items[1]].row < p(reserved).grid.rows, "temporarily covered row must be visible");
+            assert_eq!(l.homes.get(&items[1]), Some(&last), "remember original row");
+            let saved = serde_json::to_string(&l).unwrap();
+            l = serde_json::from_str(&saved).unwrap();
+            arrange(&mut l, &[p(wide)]);
+            assert_eq!(l.loose, original, "restore exact placement; don't just round-trip a scale ratio");
+            assert!(l.homes.is_empty());
+        }
+    }
+
+    #[test]
+    fn dock_expansion_keeps_an_existing_grid_and_box_home() {
+        let large = Rect::new(0.0, 0.0, 2560.0, 1392.0);
+        let small = Rect::new(0.0, 0.0, 2560.0, 1292.0);
+        let mut l = MonitorLayout::default();
+        arrange(&mut l, &[dock_work("main", small, 1)]);
+        let ks = keys(2);
+        let inside = Cell { col: 2, row: 10 };
+        l.loose.insert(ks[0].clone(), inside);
+        let home = Cell { col: 0, row: 0 };
+        create_box(&mut l, Rect::new(0.0, 0.0, 240.0, 100.0), "top", BoxStyle::default());
+        l.loose.insert(ks[1].clone(), Cell { col: 3, row: 0 });
+        l.homes.insert(ks[1].clone(), home);
+        arrange(&mut l, &[dock_work("main", large, 1)]);
+        assert_eq!(l.loose[&ks[0]], inside, "freeing one row must not stretch all icons");
+        assert_eq!(l.homes.get(&ks[1]), Some(&home), "pre-existing box displacement must survive a dock toggle");
+        assert_eq!(l.screens["main"].rows, 13);
+    }
+    #[test]
+    fn dock_late_pitch_restores_parked_pages_without_moving_another_monitor_or_a_manual_move() {
+        let make = |height, pitch| {
+            let mut p = screen("main", 2560.0, 1440.0, 1);
+            p.info.work.h = height;
+            p.grid = Grid::new(p.info.work, 75.0, pitch);
+            p.info.rows = p.grid.rows;
+            p
+        };
+        let other = || screen("secondary", 1280.0, 1024.0, 2);
+        let keys = keys(4);
+        let last = Cell { col: 3, row: 13 };
+        let chosen = Cell { col: 8, row: 4 };
+        let mut l = MonitorLayout::default();
+        arrange(&mut l, &[make(1440.0, 100.0), other()]);
+        let main = l.page;
+        l.loose.insert(keys[0].clone(), last);
+        l.loose.insert(keys[1].clone(), Cell { col: 4, row: 13 });
+        let page2 = pages::new_page(&mut l, "", None);
+        pages::with_page(&mut l, page2, |l| l.loose.insert(keys[2].clone(), last));
+        let secondary = shown_on(&l, "secondary").unwrap();
+        let other_cell = Cell { col: 10, row: 8 };
+        pages::with_page(&mut l, secondary, |l| l.loose.insert(keys[3].clone(), other_cell));
+        arrange(&mut l, &[make(1392.0, 100.0), other()]);
+        assert_eq!(l.screens["main"].rows, 13);
+        pages::with_page(&mut l, main, |l| {
+            assert_eq!(l.homes[&keys[0]], last);
+            layout::move_to_grid_at(l, &[(keys[1].clone(), chosen)], &make(1392.0, 100.0).grid);
+        });
+        // A genuine file scan during the transient must not destroy the homes.
+        layout::reconcile_with_grids(&mut l, &keys, |p| if p == secondary { other().grid } else { make(1392.0, 100.0).grid });
+        arrange(&mut l, &[make(1392.0, 98.0), other()]);
+        assert_eq!(l.screens["main"].rows, 14);
+        pages::with_page(&mut l, main, |l| {
+            assert_eq!(l.loose[&keys[0]], last);
+            assert_eq!(l.loose[&keys[1]], chosen, "honor an explicit move during the dock transition");
+            assert!(l.homes.is_empty());
+        });
+        pages::with_page(&mut l, page2, |l| assert_eq!(l.loose[&keys[2]], last));
+        pages::with_page(&mut l, secondary, |l| assert_eq!(l.loose[&keys[3]], other_cell));
+    }
+
+    #[test]
+    fn dock_shortage_stacks_only_when_full_and_all_icons_return_exactly() {
+        let p = |height| dock_work("main", Rect::new(0.0, 0.0, 160.0, height), 1);
+        let full = p(300.0);
+        let mut l = MonitorLayout::default();
+        arrange(&mut l, std::slice::from_ref(&full));
+        for (i, k) in keys(6).into_iter().enumerate() { l.loose.insert(k, full.grid.nth(i as i32)); }
+        let original = l.loose.clone();
+        let short = p(200.0);
+        arrange(&mut l, std::slice::from_ref(&short));
+        assert_eq!(l.loose.len(), 6);
+        assert!(l.loose.values().all(|c| c.row < 2));
+        for (k, was) in &original {
+            if was.row < 2 { assert_eq!(l.loose[k], *was); } else { assert_eq!(l.homes[k], *was); }
+        }
+        arrange(&mut l, &[full]);
+        assert_eq!(l.loose, original);
+        assert!(l.homes.is_empty());
     }
 
     #[test]

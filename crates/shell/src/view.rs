@@ -18,6 +18,32 @@ pub struct NativeView {
     pub positions: Vec<(String, i32, i32)>,
 }
 
+/// Current icon-view spacing, without enumerating files or waiting on Explorer COM. A dock
+/// can change this after it changes the work area. LVM_GETITEMSPACING returns two unsigned
+/// physical pixel sizes in its result; the message has no foreign pointers. Worker thread only.
+pub fn icon_spacing() -> Option<(u32, u32)> {
+    use windows::Win32::UI::Controls::{LVM_GETITEMSPACING, LVS_ICON, LVS_SMALLICON, LVS_TYPEMASK};
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    let parent = hide::defview();
+    if parent.is_invalid() {
+        return None;
+    }
+    unsafe {
+        let list = FindWindowExW(Some(parent), None, windows::core::w!("SysListView32"), None).ok()?;
+        // Report/list layouts do not define an icon grid. Leave spacing to IFolderView in
+        // those modes instead of repeatedly replacing its answer with the large-icon pitch.
+        let small = match GetWindowLongW(list, GWL_STYLE) as u32 & LVS_TYPEMASK {
+            LVS_ICON => 0,
+            LVS_SMALLICON => 1,
+            _ => return None,
+        };
+        let mut packed = 0usize;
+        let ok = SendMessageTimeoutW(list, LVM_GETITEMSPACING, WPARAM(small), LPARAM(0), SMTO_BLOCK | SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, 80, Some(&mut packed));
+        let (x, y) = ((packed & 0xffff) as u32, ((packed >> 16) & 0xffff) as u32);
+        (ok.0 != 0 && (1..=4096).contains(&x) && (1..=4096).contains(&y)).then_some((x, y))
+    }
+}
+
 pub fn native_view(with_positions: bool) -> Option<NativeView> {
     unsafe {
         let fv = hide::desktop_folder_view().ok()?;
@@ -312,5 +338,23 @@ pub fn set_clipboard_text(owner: isize, text: &str) -> windows::core::Result<()>
         })();
         let _ = CloseClipboard();
         r
+    }
+}
+
+#[cfg(test)]
+mod dock_probe {
+    use super::*;
+    /// Opt-in, read-only integration check on an interactive Windows desktop. Never sets the
+    /// taskbar, shows a window, or requests item names/positions; ordinary tests use fixtures.
+    #[test]
+    #[ignore = "requires an interactive Explorer desktop"]
+    fn bounded_spacing_matches_explorers_folder_view() {
+        let bounded = icon_spacing().expect("Explorer desktop list view unavailable");
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap(); }
+        let native = native_view(false).map(|v| v.spacing);
+        unsafe { CoUninitialize(); }
+        let native = native.expect("Explorer desktop folder view unavailable");
+        println!("bounded list-view spacing={bounded:?} px; IFolderView::GetSpacing={native:?} px");
+        assert_eq!((bounded.0 as i32, bounded.1 as i32), native);
     }
 }

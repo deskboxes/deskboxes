@@ -142,6 +142,8 @@ pub fn watch_wallpaper(hwnd: HWND) {
 }
 
 pub enum Ev {
+    /// Explorer grid spacing in primary physical pixels, or a temporarily unavailable view.
+    GridMetrics(Option<(u32, u32)>),
     /// The update installer asked for from Settings: started (Deskboxes exits for it), or not.
     Installing {
         started: bool,

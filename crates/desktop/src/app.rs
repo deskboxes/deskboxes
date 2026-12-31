@@ -1059,6 +1059,8 @@ pub struct App {
     pub hide_after_scan: bool,
     /// The icon snapshot is out of date (items or icons changed since it was written).
     pub snapshot_dirty: bool,
+    /// At most one bounded shell-spacing read is queued or running.
+    pub grid_metrics_pending: bool,
     /// The snapshot being written (waited for on the way out).
     /// The page a drop or paste waiting for its files was made on.
     pub pending_drop_page: Option<u32>,
@@ -2095,6 +2097,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         hide_tries: 0,
         hide_after_scan: false,
         snapshot_dirty: false,
+        grid_metrics_pending: false,
         pending_drop_page: None,
         pending_drop_names: vec![],
         replaying_menu: false,
@@ -2242,6 +2245,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
 
     app.screens = vec![crate::screens::ScreenRt::empty(monitors[0].clone())];
     app.add_other_screens(monitors);
+    app.grid_metrics_soon(250);
 
     if desktop_mode && !app.args.no_hide && !app.all_frames_ready() && !IsWindowVisible(hide::listview()).as_bool() {
         hide::restore();
@@ -5090,10 +5094,10 @@ impl App {
                 Some(d) => format!("fixture:{}", d.display()),
                 None => "desktop".into(),
             },
-            dpi: (self.scale * 96.0) as u32,
+            dpi: self.screens.first().map_or((self.scale * 96.0) as u32, |s| s.mon.dpi),
             icon_px: self.icon_px,
-            cell_w: self.cell_px.0,
-            cell_h: self.cell_px.1,
+            cell_w: self.primary_cell_px().0,
+            cell_h: self.primary_cell_px().1,
             items: self
                 .items
                 .values()
@@ -5292,7 +5296,11 @@ impl App {
         if let Some(nv) = &native {
             if nv.spacing.0 > 0 && nv.spacing.1 > 0 {
                 let cp = (nv.spacing.0 as u32, nv.spacing.1 as u32);
-                if cp != self.cell_px {
+                if self.desktop_mode {
+                    // Same transition as a dock notification, before reconciliation can forget
+                    // a temporarily out-of-grid icon. Applies to every screen, not just focus.
+                    self.refresh_shell_grid(Some(cp));
+                } else if cp != self.cell_px {
                     log::info!("grid cell from Explorer's view: {cp:?} px (was {:?})", self.cell_px);
                     self.cell_px = cp;
                     self.grid = Grid::new(self.work, cp.0 as f32 / self.scale, cp.1 as f32 / self.scale);
@@ -10927,6 +10935,7 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
             WM_APP_EVENTS => {
                 for ev in events::take() {
                     match ev {
+                        Ev::GridMetrics(pitch) => app.grid_metrics_ready(pitch),
                         Ev::Scanned {
                             items,
                             icons,
@@ -11241,6 +11250,7 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                         app.for_each_screen(|a| a.wallpaper_check(&mons));
                     }
                     crate::screens::T_SCREENS => app.screens_due(),
+                    crate::screens::T_GRID_METRICS => app.grid_metrics_due(),
                     crate::device::T_DEVICE => app.device_retry(),
                     crate::device::T_REDRAW => app.draw_again(),
                     T_TYPES => {
@@ -11333,9 +11343,9 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                 }
                 // The taskbar moved (top, left, right, bottom), auto-hide turned on or off: the
                 // work area changed, and the boxes, icons and search go with it (`screens.rs`).
-                if w.0 as u32 == SPI_SETWORKAREA.0 {
-                    app.on_display_change();
-                }
+                // Third-party docks can send generic notifications, or reserve first and
+                // update Explorer spacing later. Read both; a cheap heartbeat covers silence.
+                app.grid_metrics_soon(180);
                 None
             }
             // The clock was set (or the zone changed), the PC woke from sleep: the clocks show the
@@ -11346,6 +11356,7 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                 None
             }
             WM_POWERBROADCAST if w.0 as u32 == PBT_APMRESUMEAUTOMATIC => {
+                app.grid_metrics_soon(250);
                 app.draw_all_again();
                 app.widget_tick();
                 None
@@ -11359,8 +11370,10 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                 if let Some(off) = crate::seen::display_setting(l) {
                     crate::anim::on_display_power(off);
                     if off {
+                        let _ = KillTimer(Some(app.msg_hwnd), crate::screens::T_GRID_METRICS);
                         app.gpu.trim();
                     } else {
+                        app.grid_metrics_soon(250);
                         app.draw_all_again();
                     }
                     app.widgets_look();
