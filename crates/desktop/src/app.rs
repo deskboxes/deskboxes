@@ -10211,6 +10211,36 @@ impl App {
         }
     }
 
+    /// Apply only the latest copied display state, and coalesce clock/resume refreshes.
+    fn apply_system_changes(&mut self) {
+        let changes = events::take_system_changes();
+        if changes.clock_changed {
+            crate::widgets::data::reset_tz();
+        }
+        if changes.check_energy {
+            let plain = plain_glass();
+            if std::mem::replace(&mut self.glass_plain, plain) != plain {
+                self.invalidate();
+            }
+        }
+        if let Some(off) = changes.display_off {
+            crate::anim::on_display_power(off);
+            if off {
+                unsafe { let _ = KillTimer(Some(self.msg_hwnd), crate::screens::T_GRID_METRICS); }
+                self.gpu.trim();
+            }
+        }
+        if changes.resumed || changes.display_off == Some(false) {
+            self.grid_metrics_soon(250);
+            self.draw_all_again();
+        }
+        if changes.clock_changed || changes.resumed {
+            self.widget_tick();
+        } else if changes.display_off.is_some() {
+            self.widgets_look();
+        }
+    }
+
     /// Another window came to the front.
     /// - The desktop itself: after "Show desktop", Windows can put the desktop window above the
     ///   taskbar when it gets the front back from a window that closed (our menu), and the
@@ -10550,6 +10580,16 @@ extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
 unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESULT>> {
     // A native editor frame can arrive inside a modal loop, while App is borrowed.
     let _frame = (m == WM_APP_DRAW).then(crate::beat::frame);
+    if events::is_system_notification(m, w) {
+        // Snapshot the synchronous notification before attempting to borrow App. No raw
+        // lParam is allowed to outlive this callback. The ordinary defer/resume path
+        // delivers it after a nested loop releases the borrow.
+        events::defer(m, w, l);
+        return with(|app| {
+            app.apply_system_changes();
+            None
+        });
+    }
     if m == WM_APP_DRAW && w.0 == crate::anim::EDITOR {
         if crate::anim::take_editor_frame() {
             crate::widgets::widget_edit_frame();
@@ -11348,37 +11388,10 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                 app.grid_metrics_soon(180);
                 None
             }
-            // The clock was set (or the zone changed), the PC woke from sleep: the clocks show the
-            // time now, not at their next tick (timers do not count the time asleep).
-            WM_TIMECHANGE => {
-                crate::widgets::data::reset_tz();
-                app.widget_tick();
-                None
-            }
-            WM_POWERBROADCAST if w.0 as u32 == PBT_APMRESUMEAUTOMATIC => {
-                app.grid_metrics_soon(250);
-                app.draw_all_again();
-                app.widget_tick();
-                None
-            }
-            WM_POWERBROADCAST if w.0 as u32 == PBT_POWERSETTINGCHANGE => {
-                // (Energy saver on or off: Windows' materials are plain colors while it is on.)
-                let plain = plain_glass();
-                if std::mem::replace(&mut app.glass_plain, plain) != plain {
-                    app.invalidate();
-                }
-                if let Some(off) = crate::seen::display_setting(l) {
-                    crate::anim::on_display_power(off);
-                    if off {
-                        let _ = KillTimer(Some(app.msg_hwnd), crate::screens::T_GRID_METRICS);
-                        app.gpu.trim();
-                    } else {
-                        app.grid_metrics_soon(250);
-                        app.draw_all_again();
-                    }
-                    app.widgets_look();
-                }
-                None
+            // Deferred time/resume/display changes are owned state, not replayed Windows pointers.
+            events::WM_APP_SYSTEM_STATE => {
+                app.apply_system_changes();
+                Some(LRESULT(0))
             }
             WM_DISPLAYCHANGE | WM_DPICHANGED => {
                 crate::anim::refresh_display();

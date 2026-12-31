@@ -6,7 +6,7 @@ use deskboxes_shell::view::NativeView;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::Mutex;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
+use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, PBT_APMRESUMEAUTOMATIC, PBT_POWERSETTINGCHANGE, WM_APP, WM_POWERBROADCAST, WM_TIMECHANGE};
 
 pub const WM_APP_EVENTS: u32 = WM_APP + 1;
 pub const WM_APP_DRAW: u32 = WM_APP + 2;
@@ -47,6 +47,8 @@ pub const WM_APP_WALLPAPER: u32 = WM_APP + 4;
 /// slideshow): Windows does not always broadcast WM_SETTINGCHANGE for a new wallpaper.
 /// Another window came to the front (see `watch_foreground`); lParam = that window.
 pub const WM_APP_FOREGROUND: u32 = WM_APP + 5;
+/// An owned time/resume/display notification is pending; no raw Windows payload is replayed.
+pub const WM_APP_SYSTEM_STATE: u32 = WM_APP + 19;
 
 thread_local! {
     // A shell call can pump messages while the UI thread still has App borrowed. These
@@ -55,11 +57,70 @@ thread_local! {
     static DEFERRED: std::cell::RefCell<Vec<(u32, WPARAM, LPARAM)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// State copied from synchronous time/power notifications, never their borrowed payload.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct SystemChanges {
+    pub clock_changed: bool,
+    pub resumed: bool,
+    pub check_energy: bool,
+    pub display_off: Option<bool>,
+}
+
+impl SystemChanges {
+    fn record_power(&mut self, display_off: Option<bool>) {
+        self.check_energy = true;
+        if display_off.is_some() {
+            self.display_off = display_off;
+        }
+    }
+}
+
+thread_local! {
+    static SYSTEM_CHANGES: std::cell::RefCell<SystemChanges> = const {
+        std::cell::RefCell::new(SystemChanges {
+            clock_changed: false, resumed: false, check_energy: false, display_off: None,
+        })
+    };
+}
+
+pub fn is_system_notification(m: u32, w: WPARAM) -> bool {
+    m == WM_TIMECHANGE || (m == WM_POWERBROADCAST
+        && matches!(w.0 as u32, PBT_APMRESUMEAUTOMATIC | PBT_POWERSETTINGCHANGE))
+}
+
+/// Called only after App is available. If it is already taking this state, a queued wake
+/// is unnecessary. A previously posted wake will harmlessly find no pending changes.
+pub fn take_system_changes() -> SystemChanges {
+    DEFERRED.with(|q| q.borrow_mut().retain(|e| e.0 != WM_APP_SYSTEM_STATE));
+    SYSTEM_CHANGES.with(|q| std::mem::take(&mut *q.borrow_mut()))
+}
+
 pub fn defer(m: u32, w: WPARAM, l: LPARAM) {
+    // A power-setting message's pointer is only valid during its original synchronous callback.
+    // Copy any changed display state now (and update seen's process state), then coalesce owned
+    // changes until App can apply them. All arrivals, including those with App available, use
+    // this path so an old deferred display change cannot overwrite a newer one.
+    let (m, w, l) = if is_system_notification(m, w) {
+        let power = m == WM_POWERBROADCAST && w.0 as u32 == PBT_POWERSETTINGCHANGE;
+        let display = if power { crate::seen::display_setting(l) } else { None };
+        let _ = SYSTEM_CHANGES.try_with(|q| {
+            let mut q = q.borrow_mut();
+            if m == WM_TIMECHANGE {
+                q.clock_changed = true;
+            } else if power {
+                q.record_power(display);
+            } else {
+                q.resumed = true;
+            }
+        });
+        (WM_APP_SYSTEM_STATE, WPARAM(0), LPARAM(0))
+    } else {
+        (m, w, l)
+    };
     // Never replay input, pointers or synchronous Windows requests. The two wallpaper
     // messages have separate jobs: a picture arrived, or the compositor cleared a pane.
     match (m, w.0) {
-        (WM_APP_EVENTS | WM_APP_DRAW | WM_APP_FOREGROUND | WM_APP_DEVICE_LOST | WM_APP_GLASS | WM_APP_LIVE, 0)
+        (WM_APP_EVENTS | WM_APP_DRAW | WM_APP_FOREGROUND | WM_APP_DEVICE_LOST | WM_APP_GLASS | WM_APP_LIVE | WM_APP_SYSTEM_STATE, 0)
         | (WM_APP_LIQUID | WM_APP_FOCUS | WM_APP_WALLPAPER, 0 | 1) => {}
         _ => return,
     }
@@ -262,4 +323,90 @@ pub fn take() -> Vec<Ev> {
     let mut q = QUEUE.lock().unwrap_or_else(|p| p.into_inner());
     q.posted = false;
     std::mem::take(&mut q.events)
+}
+
+#[cfg(test)]
+mod system_wake_tests {
+    use super::*;
+    use windows::Win32::System::Power::POWERBROADCAST_SETTING;
+    use windows::Win32::System::SystemServices::GUID_POWER_SAVING_STATUS;
+    use windows::Win32::UI::WindowsAndMessaging::{PBT_APMRESUMEAUTOMATIC, PBT_POWERSETTINGCHANGE, WM_POWERBROADCAST, WM_TIMECHANGE};
+
+    #[test]
+    fn nested_system_notifications_keep_one_pointer_free_wake() {
+        // Only the production re-entry deferral gate: no HWND, message loop, shell,
+        // render device or real power event. The stack payload dies before inspection.
+        DEFERRED.with(|q| q.borrow_mut().clear());
+        for _ in 0..3 {
+            defer(WM_TIMECHANGE, WPARAM(0), LPARAM(0));
+            defer(WM_POWERBROADCAST, WPARAM(PBT_APMRESUMEAUTOMATIC as usize), LPARAM(0));
+            let payload = POWERBROADCAST_SETTING {
+                PowerSetting: GUID_POWER_SAVING_STATUS,
+                DataLength: 1,
+                Data: [1],
+            };
+            defer(WM_POWERBROADCAST, WPARAM(PBT_POWERSETTINGCHANGE as usize), LPARAM((&payload as *const POWERBROADCAST_SETTING) as isize));
+        }
+        let queued = DEFERRED.with(|q| std::mem::take(&mut *q.borrow_mut()));
+        assert_eq!(queued, vec![(WM_APP_SYSTEM_STATE, WPARAM(0), LPARAM(0))],
+            "system notifications must survive a busy App as one pointer-free wake");
+        assert_eq!(take_system_changes(), SystemChanges {
+            clock_changed: true, resumed: true, check_energy: true, display_off: None,
+        });
+        assert_eq!(take_system_changes(), SystemChanges::default());
+    }
+
+    #[test]
+    fn pending_power_state_uses_latest_explicit_display_change() {
+        let mut pending = SystemChanges { clock_changed: true, resumed: true, ..Default::default() };
+        pending.record_power(Some(true));
+        pending.record_power(None); // Energy saver does not replace the known display state.
+        assert_eq!(pending.display_off, Some(true));
+        pending.record_power(Some(false));
+        pending.record_power(None);
+        assert_eq!(pending, SystemChanges {
+            clock_changed: true, resumed: true, check_energy: true, display_off: Some(false),
+        });
+    }
+
+    #[test]
+    fn console_display_values_are_copied_before_payload_dies() {
+        use windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
+        DEFERRED.with(|q| q.borrow_mut().clear());
+        let before = crate::seen::display_off();
+        let force_on = cfg!(debug_assertions) && std::env::var_os("DBX_DISPLAY_ON").is_some();
+        let notify = |value| {
+            let payload = POWERBROADCAST_SETTING {
+                PowerSetting: GUID_CONSOLE_DISPLAY_STATE,
+                DataLength: 1,
+                Data: [value],
+            };
+            defer(WM_POWERBROADCAST, WPARAM(PBT_POWERSETTINGCHANGE as usize), LPARAM((&payload as *const POWERBROADCAST_SETTING) as isize));
+        };
+        // Fake, stack-owned notification data only: no power broadcast or OS API.
+        notify(0);
+        let after_off = crate::seen::display_off();
+        notify(1);
+        let after_on = crate::seen::display_off();
+        let copied = take_system_changes();
+        if before && !force_on {
+            notify(0);
+            let _ = take_system_changes();
+        }
+        assert_eq!(after_off, !force_on);
+        assert!(!after_on);
+        assert!(copied.check_energy);
+        assert_eq!(copied.display_off, if force_on && !before { None } else { Some(false) });
+    }
+
+    #[test]
+    fn consuming_system_state_does_not_discard_unrelated_wakes() {
+        DEFERRED.with(|q| q.borrow_mut().clear());
+        defer(WM_APP_EVENTS, WPARAM(0), LPARAM(0));
+        defer(WM_TIMECHANGE, WPARAM(0), LPARAM(0));
+        assert!(take_system_changes().clock_changed);
+        assert_eq!(take_system_changes(), SystemChanges::default());
+        let queued = DEFERRED.with(|q| std::mem::take(&mut *q.borrow_mut()));
+        assert_eq!(queued, vec![(WM_APP_EVENTS, WPARAM(0), LPARAM(0))]);
+    }
 }
