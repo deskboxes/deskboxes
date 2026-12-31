@@ -324,30 +324,110 @@ impl Drop for SessionWindow {
     }
 }
 
+/// Until the first successful read, history holds only this worker's new time. Never publish
+/// that partial tally over a file we haven't read; recover and merge it at a later checkpoint.
+struct Totals {
+    history: History,
+    dirty: bool,
+    base_unknown: bool,
+}
+
+fn read_history(path: &Path) -> std::io::Result<History> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(History::new()),
+        Err(e) => return Err(e),
+    };
+    serde_json::from_slice(&bytes).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
+impl Totals {
+    fn open(path: &Path, today: i64) -> Self {
+        let (mut history, base_unknown) = match read_history(path) {
+            Ok(history) => (history, false),
+            Err(_) => (History::new(), true),
+        };
+        let before = history.len();
+        prune(&mut history, today);
+        let dirty = before != history.len();
+        Self { history, dirty, base_unknown }
+    }
+
+    fn add(&mut self, app: &(String, String), previous: Sample, sample: Sample) {
+        self.dirty |= record(&mut self.history, app, previous, sample);
+    }
+
+    fn next_day(&mut self, today: i64) {
+        prune(&mut self.history, today);
+        self.dirty = true;
+    }
+
+    fn flush(&mut self, path: &Path, today: i64) -> bool {
+        if self.base_unknown {
+            let Ok(saved) = read_history(path) else { return false };
+            for (day, apps) in saved {
+                let into = self.history.entry(day).or_default();
+                for (id, earlier) in apps {
+                    into.entry(id).and_modify(|new| {
+                        new.millis = new.millis.saturating_add(earlier.millis);
+                    }).or_insert(earlier);
+                }
+            }
+            let before = self.history.len();
+            prune(&mut self.history, today);
+            self.dirty |= before != self.history.len();
+            // The complete history is now in memory, even if the write below fails. A retry
+            // must publish that same history, not add the stored times a second time.
+            self.base_unknown = false;
+        }
+        if self.dirty {
+            self.dirty = !store(path, &self.history);
+        }
+        !self.dirty
+    }
+}
+
+fn acquire_hook<T>(
+    mut install: impl FnMut() -> Option<T>,
+    unavailable: impl FnOnce(),
+    mut wait: impl FnMut(Duration) -> bool,
+) -> Option<T> {
+    if let Some(hook) = install() { return Some(hook); }
+    unavailable();
+    // A temporary registration failure must not disable tracking until the widget is re-added.
+    // Wait on the worker's stop channel: disabling the last widget cancels even a long backoff.
+    let mut delay = Duration::from_secs(2);
+    while wait(delay) {
+        if let Some(hook) = install() { return Some(hook); }
+        delay = (delay * 2).min(Duration::from_secs(60));
+    }
+    None
+}
+
 fn track(gen: u64, path: &Path, stop: mpsc::Receiver<()>) {
     // (For the icons of the apps.)
     let _com = deskboxes_shell::com_mta();
-    let hook = unsafe { SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(foreground), 0, 0, WINEVENT_OUTOFCONTEXT) };
-    if hook.is_invalid() {
-        post_widget(Got::Screentime(gen, Snapshot { message: Some("wScreenUnavailable"), ..Snapshot::default() }));
-        return;
-    }
+    let Some(hook) = acquire_hook(
+        || {
+            let h = unsafe { SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(foreground), 0, 0, WINEVENT_OUTOFCONTEXT) };
+            (!h.is_invalid()).then_some(h)
+        },
+        || post_widget(Got::Screentime(gen, Snapshot { message: Some("wScreenUnavailable"), ..Snapshot::default() })),
+        |delay| matches!(stop.recv_timeout(delay), Err(mpsc::RecvTimeoutError::Timeout)),
+    ) else { return };
     let window = SessionWindow::create();
     let use_notifications = window.as_ref().is_some_and(|w| unsafe { WTSRegisterSessionNotification(w.0, NOTIFY_FOR_THIS_SESSION).is_ok() });
     let mut active = unlocked();
     let mut hwnd = unsafe { GetForegroundWindow() };
-    let mut history: History = std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let mut apps = BTreeMap::new();
     let mut previous = Sample::now(active);
     let mut previous_window = HWND::default();
     let mut previous_pid = 0;
     let mut retry = false;
     let mut previous_app: Option<(String, String)> = None;
-    let before = history.len();
-    prune(&mut history, previous.day);
-    let mut dirty = before != history.len();
-    let mut message = None;
-    post_widget(Got::Screentime(gen, snapshot(&history, previous.day, message, true)));
+    let mut totals = Totals::open(path, previous.day);
+    let mut message = totals.base_unknown.then_some("wScreenUnavailable");
+    post_widget(Got::Screentime(gen, snapshot(&totals.history, previous.day, message, true)));
     let (mut shown, mut saved) = (Instant::now(), crate::beat::now());
     let mut msg = MSG::default();
 
@@ -378,12 +458,11 @@ fn track(gen: u64, path: &Path, stop: mpsc::Receiver<()>) {
                 retry = false;
             }
             if let Some(app) = &previous_app {
-                dirty |= record(&mut history, app, previous, sample);
+                totals.add(app, previous, sample);
             }
         }
         if sample.day != previous.day {
-            prune(&mut history, sample.day);
-            dirty = true;
+            totals.next_day(sample.day);
         }
         previous = sample;
         if changed {
@@ -395,22 +474,20 @@ fn track(gen: u64, path: &Path, stop: mpsc::Receiver<()>) {
             previous_pid = pid;
         }
         if saved.elapsed() >= Duration::from_secs(SAVE_S) {
-            if dirty {
-                dirty = !store(path, &history);
-                message = dirty.then_some("wScreenSaveFailed");
-            }
+            let ok = totals.flush(path, sample.day);
+            message = (!ok).then_some(if totals.base_unknown { "wScreenUnavailable" } else { "wScreenSaveFailed" });
             saved = Instant::now();
         }
         if shown.elapsed() >= Duration::from_secs(2) {
-            post_widget(Got::Screentime(gen, snapshot(&history, sample.day, message, true)));
+            post_widget(Got::Screentime(gen, snapshot(&totals.history, sample.day, message, true)));
             shown = Instant::now();
         }
     }
     unsafe {
         let _ = UnhookWinEvent(hook);
     }
-    if dirty {
-        store(path, &history);
+    if !totals.flush(path, previous.day) && totals.dirty {
+        log::warn!("screen time: the last checkpoint could not be saved; existing history was not replaced");
     }
 }
 
@@ -727,6 +804,9 @@ impl App {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod audit;
 
 #[cfg(test)]
 mod tests {
