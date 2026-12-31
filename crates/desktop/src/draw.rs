@@ -176,10 +176,45 @@ const ITEM_PART: u64 = 1 << 48;
 /// More icons than this changing at once: all of the frame is made again.
 const MANY_ITEMS: usize = 48;
 
-/// How much of a shadow there is under light letters on a box, of the one they have on the wallpaper.
+/// Under a box title or secondary item details, not the item's name.
 const FAINT: f32 = 0.4;
-/// The same on glass.
 const FAINT_GLASS: f32 = 0.2;
+
+/// One desktop shadow mask and strength for every icon name. Keep the chosen text readable:
+/// a dark name needs a light halo, not more dark ink on the edges of its letters. Only actual
+/// visibility (including opted-in blending) and a separately selected name's highlight fade it.
+struct NamePaint {
+    text: Color,
+    shadow: Color,
+}
+
+impl NamePaint {
+    fn new(plain: Color, blended: Option<Color>, opacity: f32, selection: Option<(Color, f32)>) -> Self {
+        let text = blended.unwrap_or(plain);
+        // Use the resting letters, never the material or wallpaper; selection must not flip the halo mid-fade.
+        let shade = if text.r + text.g + text.b > 1.5 { 0 } else { 255 };
+        let (text, selected) = match selection {
+            Some((letters, t)) if t > 0.0 => (Color { a: text.a + (1.0 - text.a) * t, ..mix(text, letters, t) }, t),
+            _ => (text, 0.0),
+        };
+        let shadow = rgba(shade, shade, shade, opacity * blended.map_or(1.0, |c| c.a) * (1.0 - selected));
+        Self { text: Color { a: text.a * opacity, ..text }, shadow }
+    }
+
+    /// Use the same colors whether the atlas entry is ready or is still missing.
+    fn draw(&self, dc: &Dc, layout: &r::TextLayout, cached: Option<&r::Shadow>, at: Pt, scale: f32, cleartype: bool) -> r::R<()> {
+        if let Some(b) = cached {
+            r::draw_shadow_color(dc, b, at.x, at.y, scale, self.shadow)?;
+            if cleartype {
+                r::draw_text_cleartype(dc, layout, at.x, at.y, self.text)
+            } else {
+                r::draw_text(dc, layout, at.x, at.y, self.text)
+            }
+        } else {
+            r::draw_text_with_shadow(dc, layout, at.x, at.y, self.text, self.shadow)
+        }
+    }
+}
 
 impl App {
     fn box_theme(&self, b: &BoxModel) -> Theme {
@@ -416,7 +451,7 @@ impl App {
 
     /// `prep_label`; `shadows` false: the layouts only (offscreen labels past the picture budget).
     fn prep_label_with(&mut self, k: &ItemKey, cell: Rect, in_box: Option<u32>, shadows: bool) {
-        let (m, shadows) = self.prep_how(in_box, shadows);
+        let m = self.metrics_of(in_box);
         self.prep_label_as(k, cell, &m, shadows);
     }
 
@@ -424,21 +459,15 @@ impl App {
     fn prep_labels(&mut self, cells: &[(ItemKey, Rect, Option<u32>)]) {
         let t = Instant::now();
         for run in cells.chunk_by(|a, b| a.2 == b.2) {
-            let (m, shadows) = self.prep_how(run[0].2, true);
+            let m = self.metrics_of(run[0].2);
             for (k, cell, _) in run {
-                self.prep_label_as(k, *cell, &m, shadows);
+                self.prep_label_as(k, *cell, &m, true);
             }
         }
         PREP_MS.with(|c| {
             let (a, b) = c.get();
             c.set((a + t.elapsed().as_secs_f64() * 1000.0, b));
         });
-    }
-
-    /// How the labels of `in_box` are made ready: its cells, and whether they need shadows.
-    fn prep_how(&self, in_box: Option<u32>, shadows: bool) -> (crate::views::Metrics, bool) {
-        let light_box = in_box.and_then(|id| self.box_by_id(id)).is_some_and(|b| !self.light_letters(b) && self.box_is_light(b) && self.box_blend(b).weight() <= 0.0);
-        (self.metrics_of(in_box), shadows && !light_box)
     }
 
     fn prep_label_as(&mut self, k: &ItemKey, cell: Rect, m: &crate::views::Metrics, shadows: bool) {
@@ -910,7 +939,7 @@ impl App {
     /// Explorer's drag image: the dragged icons and labels, half transparent, moved by (dx, dy)
     /// so they keep their offsets from the pointer.
     fn paint_ghost(&self, dc: &Dc, cells: &[(ItemKey, Rect, Option<u32>)], selected: &std::collections::HashSet<&ItemKey>, dx: f32, dy: f32, alpha: f32) -> r::R<()> {
-        let ghost_text = Color { a: (1.25 * alpha).min(1.0), ..self.desktop_theme().text };
+        let ghost = NamePaint { text: Color { a: (1.25 * alpha).min(1.0), ..self.desktop_theme().text }, shadow: rgba(0, 0, 0, alpha) };
         for (k, cell, bx) in cells.iter().filter(|(k, _, _)| selected.contains(k)).take(64) {
             let m = self.metrics_of(*bx);
             let (icon, label) = self.item_parts(k, *cell, false, &m);
@@ -948,11 +977,8 @@ impl App {
             let (lw, _, row) = self.label_spec(k, *cell, &m);
             let lk = App::lkey(k, lw, false, row);
             let l = self.labels.get(&lk).map(|l| &l.l);
-            if let (Some(b), Some(l)) = (self.label_bmps.get(&lk), l) {
-                r::draw_shadow(dc, b, label.x + dx, label.y + dy, self.scale, alpha);
-                r::draw_text(dc, l, label.x + dx, label.y + dy, ghost_text)?;
-            } else if let Some(l) = l {
-                r::draw_text(dc, l, label.x + dx, label.y + dy, ghost_text)?;
+            if let Some(l) = l {
+                ghost.draw(dc, l, self.label_bmps.get(&lk), Pt { x: label.x + dx, y: label.y + dy }, self.scale, false)?;
             }
         }
         Ok(())
@@ -1218,7 +1244,7 @@ impl App {
                 let fx = self.desktop_icon_fx(&k);
                 self.paint_item(dc, &k, cell, &dt, true, true, self.search_loose_alpha(&k), fx, &desk)?;
             }
-            self.paint_vanishing(dc, None, &dt, true)?;
+            self.paint_vanishing(dc, None, &dt)?;
             if ta < 0.998 {
                 r::pop_layer(dc);
             }
@@ -1574,57 +1600,37 @@ impl App {
                 r::draw_bitmap(dc, &g, dst, a * detail);
             }
         }
-        // The soft shadow keeps light letters distinct across wallpaper highlights.
-        // (On a box too bright for them they are dark, as the box's other ones.)
-        let (text_c, shadow_c) = if fx.blend.amount() > 0.0 && th.text.r > 0.5 {
-            let c = self.wall_color_at(Pt { x: label.x + label.w * 0.5, y: label.y + label.h * 0.5 });
-            let name = crate::iconfx::blend_name(c, fx.blend);
-            let shade = crate::iconfx::blend_shadow(c, fx.blend);
-            (name, Color { a: name.a * shade.a * opacity, ..shade })
-        } else {
-            // (On a box: faint. All of it is for the wallpaper, as Explorer's own.)
-            (th.text, rgba(0, 0, 0, opacity * if on_wall { 1.0 } else if m.glass { FAINT_GLASS } else { FAINT }))
-        };
-        // (On its label.)
-        let (text_c, shadow_c) = if apart && marked.1 > 0.0 {
-            let m = |a: f32, b: f32| a + (b - a) * marked.1;
-            (Color { r: m(text_c.r, letters.r), g: m(text_c.g, letters.g), b: m(text_c.b, letters.b), a: m(text_c.a, 1.0) }, Color { a: shadow_c.a * (1.0 - marked.1), ..shadow_c })
-        } else {
-            (text_c, shadow_c)
-        };
+        let wall = (fx.blend.amount() > 0.0 && th.text.r > 0.5).then(|| {
+            self.wall_color_at(Pt { x: label.x + label.w * 0.5, y: label.y + label.h * 0.5 })
+        });
+        let name = NamePaint::new(th.text, wall.map(|c| crate::iconfx::blend_name(c, fx.blend)), opacity, apart.then_some((letters, marked.1)));
         // Its name is being edited: the field (drawn on top) shows it.
         if self.rename.as_ref().map(|r| &r.key) == Some(k) {
             return Ok(());
         }
         // Details and Tiles: the item's other texts, dimmer.
         if matches!(m.view, deskboxes_core::model::View::Details | deskboxes_core::model::View::Tiles) {
-            let dim = Color { a: text_c.a * opacity * 0.72, ..text_c };
-            self.paint_item_texts(dc, k, cell, label, m, dim, shadow.then_some(shadow_c))?;
+            let dim = Color { a: name.text.a * 0.72, ..name.text };
+            // Dates, sizes and types are secondary text; keep their existing treatment.
+            let detail_shadow = shadow.then(|| {
+                let shade = wall.map_or_else(|| rgba(0, 0, 0, if on_wall { 1.0 } else if m.glass { FAINT_GLASS } else { FAINT }), |c| crate::iconfx::blend_shadow(c, fx.blend));
+                Color { a: shade.a * name.shadow.a, ..shade }
+            });
+            self.paint_item_texts(dc, k, cell, label, m, dim, detail_shadow)?;
         }
         if let Some(l) = lay.filter(|_| self.search.dim_t.is_some()) {
             let color = if th.mark.gray {
-                let (r, g, b) = accent_on(text_c.r < 0.5);
+                let (r, g, b) = accent_on(name.text.r < 0.5);
                 rgba(r, g, b, 1.0)
             } else {
                 th.mark.sel_line
             };
-            self.paint_search_hits(dc, k, l, label.x, label.y, Color { a: text_c.a * opacity, ..text_c }, color)?;
+            self.paint_search_hits(dc, k, l, label.x, label.y, name.text, color)?;
         }
-        match (shadow, if shadow { self.label_bmps.get(&lk) } else { None }, lay) {
-            (true, Some(b), Some(l)) => {
-                // The shadow (cached), then the text.
-                r::draw_shadow_color(dc, b, label.x, label.y, self.scale, shadow_c)?;
-                // (ClearType needs to know what is behind: Explorer's wallpaper we do not.)
-                let c = Color { a: text_c.a * opacity, ..text_c };
-                if self.over_wallpaper || fx.blend.amount() > 0.0 {
-                    r::draw_text(dc, l, label.x, label.y, c)?;
-                } else {
-                    r::draw_text_cleartype(dc, l, label.x, label.y, c)?;
-                }
-            }
-            (true, None, Some(l)) => r::draw_text_with_shadow(dc, l, label.x, label.y, Color { a: text_c.a * opacity, ..text_c }, shadow_c)?,
-            (false, _, Some(l)) => r::draw_text(dc, l, label.x, label.y, Color { a: text_c.a * opacity, ..text_c })?,
-            _ => {}
+        if let Some(l) = lay {
+            // Keep the existing foreground rasterization; Explorer's wallpaper can be unknown.
+            let cleartype = shadow && !self.over_wallpaper && fx.blend.amount() <= 0.0;
+            name.draw(dc, l, self.label_bmps.get(&lk), Pt { x: label.x, y: label.y }, self.scale, cleartype)?;
         }
         Ok(())
     }
@@ -1791,7 +1797,7 @@ impl App {
     }
 
     /// Deleted (or moved away) icons shrinking and fading out where they were.
-    fn paint_vanishing(&self, dc: &Dc, in_box: Option<u32>, th: &Theme, shadow: bool) -> r::R<()> {
+    fn paint_vanishing(&self, dc: &Dc, in_box: Option<u32>, th: &Theme) -> r::R<()> {
         if self.hides_names() {
             return Ok(());
         }
@@ -1810,10 +1816,7 @@ impl App {
                 r::draw_bitmap(dc, b, rf(dst), a);
             }
             if let Some((l, sh)) = &v.label {
-                if let (true, Some(b)) = (shadow, sh) {
-                    r::draw_shadow(dc, b, v.label_at.x, v.label_at.y, self.scale, a * a);
-                }
-                r::draw_text(dc, l, v.label_at.x, v.label_at.y, Color { a: th.text.a * a * a, ..th.text })?;
+                NamePaint::new(th.text, None, a * a, None).draw(dc, l, sh.as_ref(), v.label_at, self.scale, false)?;
             }
         }
         Ok(())
@@ -1974,7 +1977,7 @@ impl App {
         };
         let light = self.dark_on(b, surface);
         let liquid = made.is_some_and(|m| m.kind == r::Kind::Liquid);
-        // White letters have a shadow, as on the desktop, wherever one can be seen: not on plain dark Mica.
+        // Box chrome, privacy placeholders and secondary details keep their surface-specific shadows.
         let shaded = !light && (self.box_is_clear(b) || crate::appearance::luminance(surface) > 0.03);
         // A soft copy aligned to the monitor replaces the normal material as the
         // box blends away. Keep live wallpapers on the compositor's glass path.
@@ -2531,7 +2534,7 @@ impl App {
         self.paint_az_dividers(dc, b, vis, dy, th.text, shadow, a)?;
         let fx = self.box_icon_fx(b);
         // Glass also stores 0.22 in opacity to identify its material. Only
-        // clear glass needs the full desktop shadow and selection contrast.
+        // clear glass needs the wallpaper selection contrast.
         let on_wall = if b.style.surface() == deskboxes_core::model::Surface::Liquid {
             b.style.clear.is_some_and(|c| c > 0.8)
         } else {
@@ -2566,7 +2569,7 @@ impl App {
         if let Some((k, cell, alpha)) = last {
             self.paint_item(dc, &k, cell, th, shadow, on_wall, a * alpha, fx, &m)?;
         }
-        self.paint_vanishing(dc, Some(b.id), th, shadow)
+        self.paint_vanishing(dc, Some(b.id), th)
     }
 }
 
@@ -2747,6 +2750,70 @@ fn private_lines(name: &str, lay: Option<&r::TextLayout>, beside: bool, label: R
 
 fn commit_frame<E>(presented: bool, unchanged: bool, commit: impl FnOnce() -> Result<(), E>) -> Result<(), E> {
     if unchanged && presented { Ok(()) } else { commit() }
+}
+
+#[cfg(test)]
+mod icon_name_tests {
+    use super::*;
+
+    #[test]
+    fn unchanged_full_shadow_across_icon_surfaces() {
+        let white = rgba(255, 255, 255, 1.0);
+        let black = rgba(0, 0, 0, 1.0);
+        let cases = [
+            ("loose on wallpaper", white),
+            ("yellow box", ink(rgba(255, 213, 30, 1.0))),
+            ("light box", ink(rgba(243, 243, 243, 1.0))),
+            ("colored box", ink(rgba(0, 120, 212, 1.0))),
+            ("glass", white),
+            ("dark Mica", ink(rgba(32, 32, 32, 1.0))),
+        ];
+        for (case, fg) in cases {
+            // As in theme_on, bright boxes keep their 90%-opaque dark lettering.
+            let fg = if fg == black { rgba(0, 0, 0, 0.9) } else { fg };
+            let name = NamePaint::new(fg, None, 1.0, None);
+            assert_eq!(name.text, fg, "{case}");
+            assert_eq!(name.shadow, if fg.r < 0.5 { white } else { black }, "{case}");
+        }
+    }
+
+    #[test]
+    fn stronger_halo_never_swallows_dark_names_on_yellow_or_light_boxes() {
+        let contrast = |a: Color, b: Color| {
+            let a = crate::appearance::luminance(a) + 0.05;
+            let b = crate::appearance::luminance(b) + 0.05;
+            a.max(b) / a.min(b)
+        };
+        for bg in [rgba(255, 213, 30, 1.0), rgba(243, 243, 243, 1.0), rgba(0, 120, 212, 1.0), rgba(32, 32, 32, 1.0)] {
+            let fg = ink(bg);
+            let fg = Color { a: if fg.r < 0.5 { 0.9 } else { 1.0 }, ..fg };
+            let name = NamePaint::new(fg, None, 1.0, None);
+            let bare = contrast(mix(bg, fg, fg.a), bg);
+            for coverage in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                let halo = mix(bg, name.shadow, coverage * name.shadow.a);
+                let glyph = mix(halo, name.text, name.text.a);
+                assert!(contrast(glyph, halo) + 0.001 >= bare && contrast(glyph, halo) >= 4.5);
+            }
+        }
+    }
+
+    #[test]
+    fn user_blend_selection_and_visibility_affect_the_whole_name() {
+        let white = rgba(255, 255, 255, 1.0);
+        let black = rgba(0, 0, 0, 1.0);
+        let blended = rgba(220, 190, 245, 0.5);
+        let plain = NamePaint::new(white, Some(blended), 1.0, None);
+        assert_eq!(plain.text, blended);
+        assert_eq!(plain.shadow, rgba(0, 0, 0, 0.5));
+        let half = NamePaint::new(white, Some(blended), 0.5, Some((black, 0.5)));
+        assert_eq!(half.text, Color { a: 0.375, ..mix(blended, black, 0.5) });
+        assert_eq!(half.shadow, rgba(0, 0, 0, 0.125));
+        let selected = NamePaint::new(white, None, 1.0, Some((black, 1.0)));
+        assert_eq!(selected.text, black);
+        assert_eq!(selected.shadow.a, 0.0);
+        let hidden = NamePaint::new(white, None, 0.0, None);
+        assert_eq!((hidden.text.a, hidden.shadow.a), (0.0, 0.0));
+    }
 }
 
 #[cfg(test)]
