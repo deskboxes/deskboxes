@@ -3,11 +3,12 @@
 //
 // Threads: a reader thread blocks on the pipe and posts each message to the XAML UI thread,
 // where all shell work runs (handlers and their class factories are bound to that STA).
-// The pipe handle is overlapped so a pending read never blocks a write from the UI thread.
+// The host and core each queue outbound frames to a writer, so a slow reader cannot block UI callbacks.
 // When the core disconnects, the host exits: it never outlives its core.
 
 #include "pch.h"
 #include "Ipc.h"
+#include "ReplyPipe.h"
 #include "Log.h"
 #include "MenuModel.h"
 #include "MenuView.h"
@@ -23,7 +24,7 @@ namespace dbx
     namespace
     {
         HANDLE g_pipe = INVALID_HANDLE_VALUE;
-        std::mutex g_writeLock;
+        ReplyPipe g_replies;
         winrt::Microsoft::UI::Dispatching::DispatcherQueue g_ui{ nullptr };
         std::shared_ptr<BuiltMenu> g_prefetched;   // last prefetch result (the shell's part)
         std::wstring g_prefetchKey;
@@ -71,7 +72,6 @@ namespace dbx
 
         HPOWERNOTIFY g_powerSleep = nullptr;
         HPOWERNOTIFY g_powerScreens = nullptr;
-        HANDLE g_writeEv = nullptr;
 
         // Nothing is begun any more once this was asked (messages of the core's may still wait in
         // the queue, and menus and windows made as WinUI ends crash it).
@@ -82,6 +82,7 @@ namespace dbx
             if (auto h = std::exchange(g_powerSleep, nullptr)) PowerUnregisterSuspendResumeNotification(h);
             if (auto h = std::exchange(g_powerScreens, nullptr)) PowerSettingUnregisterNotification(h);
             Guarded(L"ending the menu", [] { EndMenuView(); });
+            g_replies.Finish();
             winrt::Microsoft::UI::Xaml::Application::Current().Exit();
         }
 
@@ -116,17 +117,9 @@ namespace dbx
             frame.resize(4 + body.size());
             memcpy(frame.data(), &len, 4);
             memcpy(frame.data() + 4, body.data(), body.size());
-            std::lock_guard lock(g_writeLock);
-            if (g_pipe == INVALID_HANDLE_VALUE) return false;
-            if (!g_writeEv) g_writeEv = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-            if (!g_writeEv) return false;
-            OVERLAPPED ov{}; ov.hEvent = g_writeEv;
-            ResetEvent(g_writeEv);
-            DWORD n = 0;
-            bool ok = IoWait(WriteFile(g_pipe, frame.data(), (DWORD)frame.size(), nullptr, &ov), ov, n) && n == (DWORD)frame.size();
-            DWORD err = ok ? 0 : GetLastError();
-            if (!ok) Log(L"pipe write failed (%lu)", err);
-            return ok;
+            DWORD err = g_replies.Send(std::move(frame));
+            if (err) Log(L"pipe write failed (%lu)", err);
+            return err == ERROR_SUCCESS;
         }
 
         JsonObject Msg(const wchar_t* type, double id)
@@ -859,6 +852,13 @@ namespace dbx
                                   1, 64 * 1024, 64 * 1024, 0, &sa);
         LocalFree(sd);
         if (g_pipe == INVALID_HANDLE_VALUE) { Log(L"pipe: CreateNamedPipe(%s) failed (%lu)", path.c_str(), GetLastError()); return false; }
+        if (!g_replies.Start(g_pipe))
+        {
+            Log(L"pipe: could not start reply writer");
+            CloseHandle(g_pipe);
+            g_pipe = INVALID_HANDLE_VALUE;
+            return false;
+        }
         Log(L"pipe: listening on %s", path.c_str());
         // The package scan meanwhile, on a thread of its own (it reads every package's manifest).
         StartPackagedScan(

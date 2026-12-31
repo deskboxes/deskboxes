@@ -98,6 +98,7 @@
     <ClInclude Include="MenuOpacity.h" />
     <ClInclude Include="MenuView.h" />
     <ClInclude Include="Ipc.h" />
+    <ClInclude Include="ReplyPipe.h" />
     <ClInclude Include="Settings.h" />
   </ItemGroup>
   <ItemGroup>
