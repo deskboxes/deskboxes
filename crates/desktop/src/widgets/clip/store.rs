@@ -47,27 +47,45 @@ impl Store {
         unseal(&self.file(id))
     }
 
-    /// The history as it was saved last, newest first. What can't be read is left out.
-    pub fn load(&self) -> VecDeque<Item> {
-        let path = self.dir.join(INDEX);
-        if !path.exists() {
-            return VecDeque::new();
-        }
-        let Some(all) = unseal(&path).and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else {
-            log::warn!("clipboard: the saved history can't be read; a new one is begun");
-            return VecDeque::new();
+    #[cfg(test)]
+    pub fn load(&self) -> VecDeque<Item> { self.load_checked().unwrap() }
+
+    /// Missing is a new history; an inaccessible index must never authorize a replacement/sweep.
+    pub fn load_checked(&self) -> std::io::Result<VecDeque<Item>> {
+        let bytes = match std::fs::read(self.dir.join(INDEX)) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(VecDeque::new()),
+            Err(e) => return Err(e),
+        };
+        let Some(all) = super::super::github::dpapi(&bytes, false).and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else {
+            // Existing recovery policy for a genuinely damaged index, not an I/O failure.
+            log::warn!("clipboard: the saved history can't be decoded; a new one is begun");
+            return Ok(VecDeque::new());
         };
         let mut seen = HashSet::new();
-        let items = all["items"].as_array().into_iter().flatten();
-        items.filter_map(|v| self.item(v)).filter(|i| seen.insert(i.id)).collect()
+        let mut out = VecDeque::new();
+        for v in all["items"].as_array().into_iter().flatten() {
+            // An inaccessible long-text payload isn't a missing/corrupt item either. Don't sweep
+            // it just because another process has the file open. Read it once, not as preflight.
+            let long = if v["long"] == true {
+                let Some(id) = v["id"].as_u64() else { continue };
+                match std::fs::read(self.file(id)) {
+                    Ok(bytes) => super::super::github::dpapi(&bytes, false).and_then(|b| String::from_utf8(b).ok()),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(e) => return Err(e),
+                }
+            } else { None };
+            if let Some(i) = self.item(v, long).filter(|i| seen.insert(i.id)) { out.push_back(i); }
+        }
+        Ok(out)
     }
 
-    fn item(&self, v: &Value) -> Option<Item> {
+    fn item(&self, v: &Value, long: Option<String>) -> Option<Item> {
         let id = v["id"].as_u64()?;
         let content = if let Some(t) = v["text"].as_str() {
             Content::Text(t.into())
         } else if v["long"] == true {
-            Content::Text(String::from_utf8(self.get(id)?).ok()?)
+            Content::Text(long?)
         } else if let Some(files) = v["files"].as_array() {
             let files: Vec<String> = files.iter().filter_map(|f| f.as_str().map(Into::into)).collect();
             (!files.is_empty()).then_some(Content::Files(files))?

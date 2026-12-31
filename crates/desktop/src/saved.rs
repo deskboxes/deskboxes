@@ -22,7 +22,7 @@ pub struct SavedLayout {
 pub type SavedInfo = (usize, Vec<[f32; 4]>);
 
 /// The names given to saved layouts, by id, in `names.json` beside them.
-fn names_path(dir: &std::path::Path) -> PathBuf {
+pub(super) fn names_path(dir: &std::path::Path) -> PathBuf {
     dir.join("names.json")
 }
 
@@ -31,22 +31,8 @@ pub fn is_id(id: &str) -> bool {
     id.len() == 14 && id.bytes().all(|b| b.is_ascii_digit())
 }
 
-fn write_names(dir: &std::path::Path, names: &std::collections::BTreeMap<String, String>) -> std::io::Result<()> {
+pub(super) fn write_names(dir: &std::path::Path, names: &std::collections::BTreeMap<String, String>) -> std::io::Result<()> {
     persist::write_atomic(&names_path(dir), &serde_json::to_vec_pretty(names).map_err(std::io::Error::other)?)
-}
-
-/// Names that came with imported layouts (the ones here stay as they are).
-pub fn add_names(dir: &std::path::Path, new: std::collections::BTreeMap<String, String>) {
-    if new.is_empty() {
-        return;
-    }
-    let mut names = read_names(dir);
-    for (id, n) in new {
-        names.entry(id).or_insert_with(|| n.chars().filter(|c| !c.is_control()).take(60).collect());
-    }
-    if let Err(e) = write_names(dir, &names) {
-        log::warn!("names of imported layouts: {e}");
-    }
 }
 
 pub fn read_names(dir: &std::path::Path) -> std::collections::BTreeMap<String, String> {

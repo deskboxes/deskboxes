@@ -1086,6 +1086,7 @@ pub struct App {
     pub template_pending: bool,
     /// Said once the host is there (`next_notice`).
     pub notices: Vec<Notice>,
+    pub layout_access: crate::saver::LayoutAccess,
     /// What Settings' Undo bar would put back.
     pub settings_undo: Option<SettingsUndo>,
     /// The folder box whose title the pointer is on (its path shows as a tooltip).
@@ -1874,16 +1875,10 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         _ => persist::load_layout_checked(&paths.layouts, &read_name),
     };
     let mut notices = Vec::new();
-    let mut lay = match read {
-        Ok(l) => l.unwrap_or_default(),
-        Err(e) => {
-            // Not overwritten unseen: a copy stays next to it (a newer version's layout, say).
-            let kept = persist::keep_unreadable(&persist::layout_path(&paths.layouts, &read_name));
-            log::warn!("layout {read_name} unreadable ({e}): starting empty; the file is kept as {kept:?}");
-            notices.push(Notice::LayoutLost(kept));
-            Default::default()
-        }
-    };
+    let (mut lay, layout_access) = crate::saver::LayoutAccess::from_read(&persist::layout_path(&paths.layouts, &read_name), read);
+    if let crate::saver::LayoutAccess::Fallback(kept) = &layout_access {
+        notices.push(Notice::LayoutLost(kept.clone()));
+    }
     crate::widgets::fit_sizes(&mut lay);
     if args.desktop_dir.is_none() && crate::token_elevated() {
         notices.push(Notice::Elevated);
@@ -2113,6 +2108,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         folder_title_hover: None,
         settings_undo: None,
         notices,
+        layout_access,
         draw_times: Vec::new(),
         frame_marks: std::collections::VecDeque::new(),
         diag: false,
@@ -5057,7 +5053,7 @@ impl App {
 
     pub fn save(&mut self) {
         // Written (after the day's backup) by the saver thread: here only copied.
-        crate::saver::layout(crate::saver::LayoutJob {
+        self.layout_access.queue(crate::saver::LayoutJob {
             layouts: self.paths.layouts.clone(),
             backups: self.paths.backups.clone(),
             topology: self.topology.clone(),
@@ -6212,11 +6208,15 @@ impl App {
     /// Write settings.json now.
     pub fn write_settings(&mut self) -> std::io::Result<()> {
         persist::save_settings(&self.paths.settings, &self.settings)?;
+        self.settings_written();
+        Ok(())
+    }
+
+    pub(crate) fn settings_written(&mut self) {
         if std::mem::take(&mut self.setup_answer) {
             reg::delete_value(nilesoft::SETUP_VALUE.0, nilesoft::SETUP_VALUE.1);
             crate::telemetry::forget_setup_answer();
         }
-        Ok(())
     }
 
     pub fn save_settings_soon(&mut self) {
@@ -8232,7 +8232,8 @@ impl App {
         let n = self.notices.remove(0);
         match n {
             Notice::LayoutLost(kept) => {
-                let body = t(l, S::LayoutLostBody).replace("{file}", &kept.map(|p| p.display().to_string()).unwrap_or_default());
+                let body = kept.map(|p| t(l, S::LayoutLostBody).replace("{file}", &p.display().to_string()))
+                    .unwrap_or_else(|| t(l, S::LayoutReadOnly).to_string());
                 self.info_dialog(t(l, S::LayoutLostTitle), &body);
             }
             Notice::Elevated => self.info_dialog(t(l, S::ElevatedTitle), t(l, S::ElevatedBody)),
@@ -10369,7 +10370,9 @@ impl App {
         self.save();
         // The layout and the snapshot are written on a thread of their own: finished before the
         // process goes.
-        crate::saver::flush(std::time::Duration::from_secs(15));
+        if let Err(e) = crate::saver::flush_result(std::time::Duration::from_secs(15)) {
+            log::error!("quit: could not finish saving: {e}");
+        }
         if let Some(h) = &self.host {
             let _ = h.send("quit", json!({}));
         }

@@ -219,7 +219,7 @@ impl App {
             saved,
         };
         let bytes = serde_json::to_vec_pretty(&e).map_err(|e| e.to_string())?;
-        std::fs::write(path, bytes).map_err(|e| e.to_string())?;
+        persist::write_atomic(path, &bytes).map_err(|e| e.to_string())?;
         log::info!("exported to {}: {} icons, {} saved layouts", path.display(), e.items.len(), e.saved.len());
         Ok(())
     }
@@ -274,6 +274,9 @@ impl App {
                 return self.info_dialog(t(self.lang, S::ImportPickTitle), t(self.lang, S::ImportBad));
             }
         };
+        if !self.layout_access.writable() {
+            return self.info_dialog(t(self.lang, S::ImportPickTitle), t(self.lang, S::LayoutReadOnly));
+        }
         if let Err(err) = self.try_save_layout_now() {
             let body = t(self.lang, S::ImportNoBackup).replace("{error}", &err.to_string());
             return self.info_dialog(t(self.lang, S::ImportPickTitle), &body);
@@ -313,55 +316,29 @@ impl App {
         settings.sources.twelvedata_key = self.settings.sources.twelvedata_key.clone();
         settings.sources.finnhub_key = self.settings.sources.finnhub_key.clone();
         settings.github_token = self.settings.github_token.clone();
-        let dir = self.saved_dir();
-        let mut names = BTreeMap::new();
+        let mut incoming = Vec::new();
         for (id, v) in e.saved {
-            // (Only what Deskboxes itself saves under: the id becomes a file's name.)
-            if !crate::saved::is_id(&id) {
-                log::warn!("import: a saved layout with an unknown id left out");
-                continue;
-            }
-            if persist::layout_path(&dir, &id).exists() {
-                continue;
-            }
-            if let Some(n) = e.saved_names.get(&id) {
-                names.insert(id.clone(), n.clone());
-            }
+            if !crate::saved::is_id(&id) { continue; }
             match serde_json::from_value::<MonitorLayout>(remap.value(v)) {
                 Ok(mut m) => {
                     m.windows_look();
                     m.make_room_for_titles(&self.grid, self.work);
-                    let _ = std::fs::create_dir_all(&dir);
-                    if let Err(err) = persist::save_layout(&dir, &id, &m) {
-                        log::warn!("import saved layout {id}: {err}");
-                    }
+                    incoming.push((id.clone(), m, e.saved_names.get(&id).cloned()));
                 }
                 Err(err) => log::warn!("import saved layout {id}: {err}"),
             }
         }
-        crate::saved::add_names(&dir, names);
-        // The layout first (after any save still being written, which it must not be written
-        // under): if it can't be written, nothing is replaced and Deskboxes keeps running.
-        let written = if crate::saver::flush(std::time::Duration::from_secs(15)) {
-            persist::save_layout(&self.paths.layouts, &self.topology, &layout)
-        } else {
-            Err(std::io::ErrorKind::TimedOut.into())
-        };
+        let written = crate::saver::flush_result(std::time::Duration::from_secs(15)).and_then(|()|
+            publish_import(&self.paths.layouts, &self.topology, &self.saved_dir(), &self.paths.settings,
+                &layout, &settings, incoming));
         if let Err(err) = written {
-            log::warn!("import layout: {err}");
+            log::warn!("import: {err}");
             let body = t(self.lang, S::ImportNotWritten).replace("{error}", &err.to_string());
             return self.info_dialog(t(self.lang, S::ImportPickTitle), &body);
         }
-        let before = std::mem::replace(&mut self.settings, settings);
+        self.settings = settings;
         self.settings_dirty = false;
-        if let Err(err) = self.write_settings() {
-            // (Back to what was: the layout file too, so the two belong together.)
-            log::warn!("import settings: {err}");
-            self.settings = before;
-            let _ = persist::save_layout(&self.paths.layouts, &self.topology, &self.layout);
-            let body = t(self.lang, S::ImportNotWritten).replace("{error}", &err.to_string());
-            return self.info_dialog(t(self.lang, S::ImportPickTitle), &body);
-        }
+        self.settings_written();
         self.layout = layout;
         crate::saver::forget_written();
         // Start again on the imported files: the watchdog does it (as after an Explorer restart
@@ -374,6 +351,70 @@ impl App {
         log::info!("import: starting again (exit {code})");
         unsafe { windows::Win32::UI::WindowsAndMessaging::PostQuitMessage(code) };
     }
+}
+
+/// Commit on this process's writer thread boundary. On a recoverable error, undo only this
+/// import's writes, in reverse order. This isn't a transaction across power loss.
+fn publish_import(
+    layouts: &Path, topology: &str, dir: &Path, settings_path: &Path,
+    layout: &MonitorLayout, settings: &Settings, incoming: Vec<(String, MonitorLayout, Option<String>)>,
+) -> std::io::Result<()> {
+    use std::{fs, io::{self, Error, ErrorKind, Write}};
+    fn original(path: &Path) -> io::Result<Option<Vec<u8>>> {
+        match fs::read(path) {
+            Ok(b) => Ok(Some(b)), Err(e) if e.kind() == ErrorKind::NotFound => Ok(None), Err(e) => Err(e),
+        }
+    }
+    let active = persist::layout_path(layouts, topology);
+    let prior = original(&active)?;
+    let names_path = crate::saved::names_path(dir);
+    let mut undo: Vec<(PathBuf, Option<Vec<u8>>)> = Vec::new();
+    let result: io::Result<()> = (|| {
+        let mut added = BTreeMap::new();
+        for (id, m, name) in incoming {
+            if !crate::saved::is_id(&id) { continue; }
+            let path = persist::layout_path(dir, &id);
+            let bytes = persist::try_layout_bytes(&id, &m).map_err(Error::other)?;
+            fs::create_dir_all(dir)?;
+            // Never replace an existing named layout, even if it appeared during import.
+            let mut f = match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(f) => f, Err(e) if e.kind() == ErrorKind::AlreadyExists => continue, Err(e) => return Err(e),
+            };
+            undo.push((path, None));
+            f.write_all(&bytes)?;
+            f.sync_all()?;
+            if let Some(name) = name { added.insert(id, name); }
+        }
+        if !added.is_empty() {
+            let previous = original(&names_path)?;
+            let mut names: BTreeMap<String, String> = match previous.as_deref() {
+                Some(b) => serde_json::from_slice(b).map_err(|e| Error::new(ErrorKind::InvalidData, e))?,
+                None => BTreeMap::new(),
+            };
+            for (id, name) in added {
+                names.entry(id).or_insert_with(|| name.chars().filter(|c| !c.is_control()).take(60).collect());
+            }
+            crate::saved::write_names(dir, &names)?;
+            undo.push((names_path, previous));
+        }
+        persist::save_layout(layouts, topology, layout)?;
+        undo.push((active, prior));
+        // Last fallible operation. Keep the existing unreadable-settings safeguard.
+        persist::save_settings(settings_path, settings)
+    })();
+    if let Err(cause) = result {
+        let mut errors = Vec::new();
+        for (path, old) in undo.into_iter().rev() {
+            let restore = match old {
+                Some(b) => persist::write_atomic(&path, &b),
+                None => fs::remove_file(&path),
+            };
+            if let Err(e) = restore { errors.push(format!("{}: {e}", path.display())); }
+        }
+        if errors.is_empty() { return Err(cause); }
+        return Err(Error::other(format!("{cause}; rollback: {}", errors.join("; "))));
+    }
+    Ok(())
 }
 
 /// What was written into notes and to-do lists, out of an export.
@@ -441,6 +482,31 @@ unsafe fn item_path(item: &windows::Win32::UI::Shell::IShellItem) -> Option<Path
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audit_failed_import_does_not_publish_named_layouts_or_names() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const ID: &str = "20261231010000";
+        for blocked in ["layout","settings","none"] {
+            let root = std::env::temp_dir().join(format!("dbx-audit-import-{blocked}-{}", std::process::id()));
+            let (layouts, saved, settings) = (root.join("layouts"), root.join("saved"), root.join("settings.json"));
+            let old = MonitorLayout::default();
+            let new = MonitorLayout { widgets: vec![Widget { id: 17, ..Default::default() }], ..Default::default() };
+            persist::save_layout(&layouts,"desktop",&old).unwrap();
+            persist::save_settings(&settings,&Settings::default()).unwrap();
+            let path = persist::layout_path(&layouts,"desktop");
+            let lock = (blocked != "none").then(|| std::fs::OpenOptions::new().read(true).share_mode(0)
+                .open(if blocked=="layout" { &path } else { &settings }).unwrap());
+            let result = publish_import(&layouts,"desktop",&saved,&settings,&new,&Settings::default(),
+                vec![(ID.into(),new.clone(),Some("Imported".into()))]);
+            drop(lock);
+            let accepted = blocked=="none";
+            let actual=(result.is_ok(), persist::layout_path(&saved,ID).is_file(),
+                crate::saved::read_names(&saved).contains_key(ID),persist::load_layout(&layouts,"desktop")==Some(if accepted {new} else {old}));
+            std::fs::remove_dir_all(&root).unwrap();
+            assert_eq!(actual,(accepted,accepted,accepted,true),"locked {blocked}");
+        }
+    }
 
     fn item(name: &str, public: bool) -> ExportItem {
         ExportItem { name: name.into(), public }

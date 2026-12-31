@@ -895,6 +895,8 @@ struct History {
     keep: Keep,
     /// Changed since it was written, and when first.
     dirty: Option<Instant>,
+    /// An existing index/payload was busy. Pending captures stay in memory until IDs can be reconciled.
+    retry_load: Option<Instant>,
     /// Whose small pictures are in memory, the last one made at the end.
     thumbs: VecDeque<u64>,
     next: u64,
@@ -903,15 +905,21 @@ struct History {
 impl History {
     fn open(dir: &Path, keep: Keep) -> History {
         let store = store::Store::new(dir);
-        let items = if keep == Keep::Session {
+        let (items, retry_load) = if keep == Keep::Session {
             store.clear();
-            VecDeque::new()
+            (VecDeque::new(), None)
         } else {
             store.used();
-            store.load()
+            match store.load_checked() {
+                Ok(items) => (items, None),
+                Err(e) => {
+                    log::warn!("clipboard: saved history unavailable, keeping captures in memory: {e}");
+                    (VecDeque::new(), Some(Instant::now()))
+                }
+            }
         };
         let next = items.iter().map(|i| i.id).max().map_or(1, |n| n.saturating_add(1));
-        let mut h = History { items, store, keep, dirty: None, thumbs: VecDeque::new(), next };
+        let mut h = History { items, store, keep, dirty: None, retry_load, thumbs: VecDeque::new(), next };
         h.tidy(now_s());
         h
     }
@@ -933,7 +941,7 @@ impl History {
             // (A time still to come is from a clock that was set back since.)
             self.items.retain(|i| i.pinned || now.saturating_sub(i.at) < d * 86_400);
         }
-        let saved = self.saved();
+        let saved = self.saved() && self.retry_load.is_none();
         trim(&mut self.items, saved);
         let went = self.items.len() < before;
         if went {
@@ -954,7 +962,7 @@ impl History {
             item.plain = item.thumb.is_none();
             self.thumbs.push_back(item.id);
         }
-        if self.saved() {
+        if self.saved() && self.retry_load.is_none() {
             Self::put(&self.store, &mut item);
         }
         self.items.push_front(item);
@@ -1004,6 +1012,7 @@ impl History {
             (a, b) if a == b => {}
             // In memory only from now on: the pictures come back there.
             (_, Keep::Session) => {
+                self.retry_load = None;
                 trim(&mut self.items, false);
                 for i in &mut self.items {
                     if let Content::Picture(p) = &mut i.content {
@@ -1026,19 +1035,41 @@ impl History {
     fn clear(&mut self) {
         self.items.clear();
         self.thumbs.clear();
+        self.retry_load = None;
         // (At once: what is cleared is gone, whatever happens next.)
         self.store.clear();
         self.dirty = None;
     }
 
-    /// Written a moment after the first change (`now`: whatever is not written yet).
-    fn write(&mut self, now: bool) {
-        if self.dirty.is_some_and(|t| now || t.elapsed() > Duration::from_secs(1)) {
-            self.dirty = None;
-            if self.saved() {
-                self.store.save(&self.items);
-            }
+    fn publish(&self, gen: u64, message: Option<&'static str>) {
+        if self.retry_load.is_some() {
+            // Buffered IDs are provisional. Don't let a delayed command address a different item.
+            publish(gen, &VecDeque::new(), Some("wClipUnavailable"));
+        } else {
+            publish(gen, &self.items, message);
         }
+    }
+
+    /// As soon as the old index is readable, replay new captures in chronological order through
+    /// the normal deduplication, pin, retention and payload paths. Never write IDs while unknown.
+    fn write(&mut self, now: bool) -> bool {
+        let mut recovered = false;
+        if let Some(last) = self.retry_load {
+            if !now && last.elapsed() < Duration::from_secs(1) { return false; }
+            self.retry_load = Some(Instant::now());
+            let Ok(saved) = self.store.load_checked() else { return false };
+            let pending = std::mem::replace(&mut self.items, saved);
+            self.next = self.items.iter().map(|i| i.id).max().unwrap_or(0).saturating_add(1);
+            self.thumbs.clear();
+            self.retry_load = None;
+            self.tidy(now_s());
+            for i in pending.into_iter().rev() { self.add(i.content, i.app, i.at); }
+            recovered = true;
+        }
+        if self.dirty.is_some_and(|t| now || t.elapsed() > Duration::from_secs(1)) {
+            self.dirty = if !self.saved() || self.store.save(&self.items) { None } else { Some(Instant::now()) };
+        }
+        recovered
     }
 }
 
@@ -1096,9 +1127,9 @@ fn listen(gen: u64, privacy: &Privacy, receive: mpsc::Receiver<Command>, dir: Pa
     }
 
     let mut history = History::open(&dir, keep);
-    if !history.items.is_empty() {
+    if !history.items.is_empty() || history.retry_load.is_some() {
         log::info!("clipboard: {} saved items", history.items.len());
-        publish(gen, &history.items, None);
+        history.publish(gen, None);
     }
     let mut tidied = Instant::now();
     let mut pending: Option<(u32, u64, i32, Option<String>)> = None;
@@ -1117,7 +1148,7 @@ fn listen(gen: u64, privacy: &Privacy, receive: mpsc::Receiver<Command>, dir: Pa
                 }
             };
             if new {
-                publish(gen, &history.items, None);
+                history.publish(gen, None);
             }
         }
         match next {
@@ -1129,7 +1160,7 @@ fn listen(gen: u64, privacy: &Privacy, receive: mpsc::Receiver<Command>, dir: Pa
                     privacy.ignore.store(unsafe { GetClipboardSequenceNumber() }, Ordering::Release);
                     pending = None;
                 }
-                publish(gen, &history.items, status);
+                history.publish(gen, status);
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -1147,7 +1178,7 @@ fn listen(gen: u64, privacy: &Privacy, receive: mpsc::Receiver<Command>, dir: Pa
             match capture(hwnd, &formats, privacy, seq, epoch) {
                 Ok(Some(content)) => {
                     history.add(content, app.map(|p| app_info(&p, None)), now_s());
-                    publish(gen, &history.items, None);
+                    history.publish(gen, None);
                 }
                 Err(()) if attempts > 0 => pending = Some((seq, epoch, attempts - 1, app)),
                 _ => {}
@@ -1156,10 +1187,10 @@ fn listen(gen: u64, privacy: &Privacy, receive: mpsc::Receiver<Command>, dir: Pa
         if tidied.elapsed() > Duration::from_secs(600) {
             tidied = Instant::now();
             if history.tidy(now_s()) {
-                publish(gen, &history.items, None);
+                history.publish(gen, None);
             }
         }
-        history.write(false);
+        if history.write(false) { history.publish(gen, None); }
     }
     history.write(true);
     unsafe {
@@ -2094,6 +2125,34 @@ mod tests {
         let rows = [text(1, "https://a.b"), text(2, "words"), picture(3, &[1]), item(4, Content::Files(vec!["C:\\a".into()]), true)].map(|i| row_of(&i));
         let of = |s: Show| rows.iter().filter(|r| s.has(r)).map(|r| r.id).collect::<Vec<_>>();
         assert_eq!(Show::ALL.map(of), [vec![1, 2, 3, 4], vec![1, 2], vec![3], vec![1], vec![4], vec![4]]);
+    }
+
+    #[test]
+    fn audit_locked_history_keeps_both_the_pin_and_new_copies() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("dbx-audit-history-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let now = now_s();
+        let long = "pinned synthetic text ".repeat(600);
+        let mut h = History::open(&dir, Keep::Always);
+        h.add(Content::Text(long.clone()), None, now);
+        h.items[0].pinned = true;
+        h.write(true);
+        let payload = dir.join(format!("{:016x}.dat", h.items[0].id));
+        assert!(payload.is_file());
+        let index = dir.join("history.dat");
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&index).unwrap();
+        let mut reopened = History::open(&dir, Keep::Always);
+        reopened.add(Content::Text("while busy".into()), None, now);
+        reopened.write(true);
+        drop(lock);
+        reopened.add(Content::Text("after unlock".into()), None, now);
+        reopened.write(true);
+        let loaded = History::open(&dir, Keep::Always);
+        let kept = payload.is_file() && loaded.items.iter().any(|i| i.pinned && i.content == Content::Text(long.clone()));
+        let count = loaded.items.len();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((kept, count), (true, 3), "pin, long payload and both new copies must survive");
     }
 
     #[test]
