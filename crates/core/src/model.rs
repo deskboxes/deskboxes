@@ -2112,6 +2112,12 @@ impl Surface {
         }
     }
 
+    /// The material slider's explicit value, or None to reset. For Mica the automatic
+    /// Windows recipe is distinct from every manual percentage (including 50%).
+    pub fn chosen_clear(self, value: Option<f64>) -> Option<f32> {
+        value.map(|v| v.clamp(0.0, 1.0) as f32).filter(|v| self == Surface::Mica || (v - self.usual_clear()).abs() > 0.004)
+    }
+
     /// Of glass saved before 0.3.0 beta 3, which knew the materials only as an opacity and a blur.
     pub fn of_glass(opacity: f32, blur: f32) -> Surface {
         Surface::named(material_of(opacity, blur)).unwrap_or(Surface::Custom)

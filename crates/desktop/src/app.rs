@@ -5857,7 +5857,7 @@ impl App {
                 "schemeOk": s.look("scheme").is_empty() || self.pill_scheme_ok(),
                 "opacity": (lk.opacity as f64 * 100.0).round() / 100.0, "opacityDef": (self.pill_opacity_default() as f64 * 100.0).round() / 100.0,
                 "rest": num("rest", 1.0, 0.2, 1.0), "radius": lk.radius, "radiusDef": if self.pill_classic() || self.pill_glass() { 20 } else { 4 }, "usualLine": lk.usual_line,
-                "material": s.surface().name(), "clear": num("clear", s.surface().usual_clear(), 0.0, 1.0), "clearDef": usual(s.surface()), "blur": lk.blur, "shadow": s.look("shadow") != "off",
+                "material": s.surface().name(), "clear": num("clear", s.surface().usual_clear(), 0.0, 1.0), "clearDef": usual(s.surface()), "clearSet": s.look("clear").parse::<f32>().is_ok_and(f32::is_finite), "blur": lk.blur, "shadow": s.look("shadow") != "off",
                 "outline": s.look("outline"), "outlineColor": s.look("outlineColor"), "outlineW": num("outlineW", 1.0, 0.5, 4.0),
                 "outlineRgb": lk.outline.map(|(c, _)| hexc(c)).unwrap_or_default(),
                 "size": if s.look("size").is_empty() { "m" } else { s.look("size") },
@@ -5954,7 +5954,7 @@ impl App {
         let view = self.settings_view_sig();
         let upd = crate::update::status();
         let style = |st: &BoxStyle| json!({ "color": st.color.map(|c| format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b)).unwrap_or_default(), "title": st.title_color.map(|c| format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b)).unwrap_or_default(), "opacity": st.opacity, "blur": st.blur, "material": st.surface().name(),
-            "clear": st.clear.unwrap_or(st.surface().usual_clear()), "clearDef": st.surface().usual_clear() });
+            "clear": st.clear.unwrap_or(st.surface().usual_clear()), "clearDef": st.surface().usual_clear(), "clearSet": st.clear.is_some() });
         // The fixed texts go with an open, a new language or a new host only: a refresh (one per
         // change made in the window) leaves them out and the host keeps the ones it has.
         let with_static = open || self.settings_static_sent != Some(self.lang);
@@ -6372,7 +6372,7 @@ impl App {
                     st.set_surface(s);
                 }
             }
-            "clear" => st.clear = val.as_f64().map(|v| v.clamp(0.0, 1.0) as f32).filter(|v| (v - st.surface().usual_clear()).abs() > 0.004),
+            "clear" => st.clear = st.surface().chosen_clear(val.as_f64()),
             "blur" => {
                 st.set_glass(st.opacity, val.as_f64().unwrap_or(60.0).clamp(0.0, 200.0) as f32);
                 // (A solid box, as Paper's and Night's, shows no blur: blur asked for makes it glass.)

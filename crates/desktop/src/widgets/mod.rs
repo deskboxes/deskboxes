@@ -476,6 +476,40 @@ fn minute_dependent(w: &Widget) -> bool {
 mod damage_tests {
     use super::*;
 
+    #[test]
+    fn stock_mica_inherits_resets_and_keeps_saved_manual_strengths() {
+        let mut settings = Settings::default();
+        settings.default_style.set_surface(Surface::Mica);
+        settings.widget_match_boxes = true;
+        let mut w = new_widget("calendar");
+        let desktop = |surface, clear| crate::liquid::made_of(surface, false, None, clear).unwrap();
+        let inherited = |s: &Settings, w: &Widget| desktop(surface_of(w, s), s.widget_style().clear);
+        assert!(inherited(&settings, &w).system_mica);
+
+        settings.default_style.clear = Surface::Mica.chosen_clear(Some(0.5));
+        assert_eq!(settings.default_style.clear, Some(0.5));
+        assert!(!inherited(&settings, &w).system_mica);
+        let style: deskboxes_core::model::BoxStyle = serde_json::from_value(serde_json::to_value(&settings.default_style).unwrap()).unwrap();
+        assert_eq!(desktop(style.surface(), style.clear), inherited(&settings, &w));
+        settings.default_style.clear = Surface::Mica.chosen_clear(None);
+        assert!(inherited(&settings, &w).system_mica);
+        assert!(serde_json::to_value(&settings.default_style).unwrap().get("clear").is_none());
+
+        w.opts.insert("bg".into(), "glass".into());
+        w.opts.insert("material".into(), "mica".into());
+        w.opts.insert("clear".into(), "0.5".into());
+        assert!(!desktop(surface_of(&w, &settings), own_clear(&w)).system_mica);
+        w.opts.remove("clear");
+        assert!(desktop(surface_of(&w, &settings), own_clear(&w)).system_mica);
+        let search = &mut settings.search;
+        search.set_look("clear", &serde_json::json!(0.5));
+        assert!(!desktop(search.surface(), search.look("clear").parse().ok()).system_mica);
+        search.set_look("clear", &serde_json::Value::Null);
+        assert!(desktop(search.surface(), search.look("clear").parse().ok()).system_mica);
+        assert_eq!(Surface::Acrylic.chosen_clear(Some(0.65)), None);
+        assert_eq!(Surface::Liquid.chosen_clear(Some(0.5)), None);
+    }
+
     /// Everything new has the background the others have; a clock from before stays on the wallpaper.
     #[test]
     fn a_new_widget_has_a_background_and_an_old_clock_keeps_none() {
@@ -3023,7 +3057,7 @@ impl App {
                 let clear = if bg_of(w) == Bg::Glass { own_clear(w) } else { self.settings.widget_style().clear };
                 json!({
                     "material": glass.name(),
-                    "clear": clear.unwrap_or(glass.usual_clear()), "clearDef": glass.usual_clear(),
+                    "clear": clear.unwrap_or(glass.usual_clear()), "clearDef": glass.usual_clear(), "clearSet": clear.is_some(),
                     "id": w.id, "kind": w.kind, "size": size_of(w), "locked": w.locked, "background": bg_of(w) != Bg::None,
                     "customBackground": bg_of(w) == Bg::Glass || notes::paper(w).is_some(),
                     "inSidebar": sidebar.is_some(),
@@ -3095,7 +3129,7 @@ impl App {
             "matchBoxes": self.settings.widget_match_boxes,
             "iconColor": self.settings.widget_icons,
             "material": self.settings.widget_surface().name(),
-            "clear": self.settings.widget_style().clear.unwrap_or(self.settings.widget_surface().usual_clear()), "clearDef": self.settings.widget_surface().usual_clear(),
+            "clear": self.settings.widget_style().clear.unwrap_or(self.settings.widget_surface().usual_clear()), "clearDef": self.settings.widget_surface().usual_clear(), "clearSet": self.settings.widget_style().clear.is_some(),
             "radius": self.settings.widget_radius(),
             "default": { "color": hex_of(self.settings.widget_style()), "opacity": self.settings.widget_style().opacity, "blur": self.settings.widget_style().blur },
             "focus": self.wid.focus.take(),
@@ -3150,7 +3184,7 @@ impl App {
                 let made = self.settings.widget_surface();
                 let Some(d) = self.settings.widget_defaults.as_mut() else { return };
                 if key == "defaultClear" {
-                    d.style.clear = val.as_f64().map(|v| v.clamp(0.0, 1.0) as f32).filter(|v| (v - made.usual_clear()).abs() > 0.004);
+                    d.style.clear = made.chosen_clear(val.as_f64());
                 } else {
                     // (The numbers stay as they are, for when it is their turn again.)
                     let Some(to) = Surface::named(&s) else { return };

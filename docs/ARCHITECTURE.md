@@ -412,9 +412,9 @@ Targets (warm, 1,000 items): first paint < 250 ms, reconciliation < 1 s.
     moved away from is not believed at once, and what was clicked here shows until the player has done it. A made-up
     player (`fuzz_player`) checks that it never jumps but to where the song is.
 - **Mica and Acrylic of boxes, widgets and the search field** (`render/src/material.rs`) go by the recipe of WinUI. Acrylic has
-  its numbers. Mica has weaker ones and a smaller blur (`strengths`, `blur`): Windows' are for whole windows, and a box in
-  them was one flat color. The Settings windows do the same with WinUI's controllers (`WindowBackdrop` in
-  `shellhost/Settings.cpp`), a color preset as their tint.
+  its numbers. Base Mica uses the Windows tint and luminosity by default (dark `#202020` at 80%, light `#F3F3F3` at
+  50%, luminosity 100% in both). An explicit transparency or custom color keeps its own recipe. Desktop surfaces
+  keep their smaller wallpaper blur; an uncustomized Settings window uses WinUI's native `MicaBackdrop`.
   How much shows is a slider (`clear`, 0 to 1, in a box's style, a widget's options and the search field's look): `Material::parts`
   has what each material is at some of its steps. An Acrylic at half is the taskbar's, measured on a real one. A widget's `Look::ground` says what it stands on: a material, glass of the user's own transparency and blur,
   or a card (in a sidebar that is a material: Windows does not put one on another). `App::material` cuts a hole for

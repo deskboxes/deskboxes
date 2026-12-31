@@ -832,10 +832,19 @@ namespace dbx
 
         // How much of the wallpaper Mica or Acrylic lets through (`o`: which one it is, "clear", "clearDef"), or
         // how frosted Glass is (`name` + "Frost"). Glass of one's own has its cards from `StyleCards`.
+        // One extra stop on Mica's existing slider, not a stored percentage. Reset returns
+        // here; a saved manual value, even exactly 50%, keeps its original appearance.
+        constexpr int kAutomaticMica = -5;
+
         std::wstring ClearCard(const std::wstring& name, JsonObject const& o)
         {
-            std::wstring_view now = o.GetNamedString(L"material", L"");
+            const auto now = o.GetNamedString(L"material", L"");
             if (now == L"custom") return {};
+            if (now == L"mica")
+            {
+                double value = o.GetNamedBoolean(L"clearSet", true) ? o.GetNamedNumber(L"clear", 0.5) * 100 : kAutomaticMica;
+                return Card(L"&#xE81E;", Str(L"transparency"), L"", NumSlider(name, std::round(value), kAutomaticMica, 100, 5, L"%", kAutomaticMica));
+            }
             if (now == L"liquid") return Card(L"&#xE81E;", Str(L"frost"), L"", FrostSlider(name + L"Frost", o.GetNamedNumber(L"clear", 0.5), o.GetNamedNumber(L"clearDef", 0.5)));
             return Card(L"&#xE81E;", Str(L"transparency"), now == L"acrylic" ? Str(L"clearTaskbar") : L"", Percent(name, o.GetNamedNumber(L"clear", 0.5), o.GetNamedNumber(L"clearDef", 0.5)));
         }
@@ -4439,7 +4448,10 @@ namespace dbx
             o.SetNamedValue(L"scope", JsonValue::CreateStringValue(scope));
             o.SetNamedValue(L"box", JsonValue::CreateNumberValue(id));
             o.SetNamedValue(L"key", JsonValue::CreateStringValue(key));
-            o.SetNamedValue(L"value", value);
+            std::wstring_view field = key;
+            if ((field == L"clear" || field == L"defaultClear" || field == L"look.clear") && value.ValueType() == JsonValueType::Number && value.GetNumber() == kAutomaticMica / 100.0)
+                o.SetNamedValue(L"value", JsonValue::CreateNullValue()); // Mica's Auto stop; never persist it as 0%.
+            else o.SetNamedValue(L"value", value);
             if (g_liveSend) o.SetNamedValue(L"live", JsonValue::CreateBooleanValue(true));
             std::wstring k = std::wstring(scope) + L"|" + Num(id) + L"|" + key;
             // Bind queued edits to the box shown when the control changed.
@@ -5013,6 +5025,14 @@ namespace dbx
             auto const& [row, s] = at->second;
             auto const& n = it->second;
             std::wstring text = Num(std::round(s.Value() * 100.0) / 100.0) + (n.unit.empty() || n.unit == L"%" ? n.unit : L"\x00A0" + n.unit);
+            if (n.def == kAutomaticMica && n.unit == L"%")
+            {
+                bool automatic = s.Value() == kAutomaticMica;
+                if (automatic) text = L"Auto";
+                winrt::hstring status = automatic ? winrt::hstring(Str(L"rightClickAuto")) : winrt::hstring{};
+                if (mux::Automation::AutomationProperties::GetItemStatus(s) != status)
+                    mux::Automation::AutomationProperties::SetItemStatus(s, status);
+            }
             if (auto t = row.Children().GetAt(1).try_as<muxc::TextBlock>()) t.Text(winrt::hstring(text));
             if (s.IsEnabled() != n.enabled) s.IsEnabled(n.enabled);
             bool off = n.enabled && std::fabs(s.Value() - n.def) > 0.001;
@@ -9596,9 +9616,7 @@ namespace dbx
         PerWindow<std::set<std::wstring>> g_lookKeys_;   // the keys in that root's resources
 #define g_lookKeys g_lookKeys_()
 
-        // Mica or Acrylic behind a window, letting more of the wallpaper through than Windows' own:
-        // that one takes on all of the tint's brightness, and showed as one flat color. In
-        // `color` where the window has colors of its own.
+        // A custom palette, Mica Alt or Acrylic. Uncustomized Base Mica uses WinUI directly.
         struct WindowBackdrop : mux::Media::SystemBackdropT<WindowBackdrop>
         {
             using Target = winrt::Microsoft::UI::Composition::ICompositionSupportsSystemBackdrop;
@@ -9670,6 +9688,8 @@ namespace dbx
 
         mux::Media::SystemBackdrop MakeBackdrop(std::wstring const& kind = L"", std::optional<winrt::Windows::UI::Color> color = std::nullopt)
         {
+            // WinUI supplies theme, activation, policy fallback and the OS material recipe.
+            if (kind.empty() && !color) return mux::Media::MicaBackdrop();
             namespace sb = winrt::Microsoft::UI::Composition::SystemBackdrops;
             if (kind == L"acrylic" ? !sb::DesktopAcrylicController::IsSupported() : !sb::MicaController::IsSupported()) return mux::Media::MicaBackdrop();
             return winrt::make<WindowBackdrop>(kind, color).as<mux::Media::SystemBackdrop>();

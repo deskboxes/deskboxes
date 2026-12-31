@@ -30,6 +30,8 @@ pub struct Material {
     pub tint: (u8, u8, u8),
     /// The tint was chosen, it is not Windows'.
     pub own: bool,
+    /// Uncustomized Base Mica follows Windows, not the manual transparency curve.
+    pub system_mica: bool,
     /// How much of what is behind shows, in percent (0: only the tint; of Glass the slider
     /// the other way round, 0 its most frosted).
     pub clear: u8,
@@ -59,7 +61,7 @@ impl Material {
             (Kind::Liquid, false) => (0x1C, 0x1C, 0x1E),
             (Kind::Liquid, true) => (0xF2, 0xF2, 0xF7),
         });
-        Material { kind, light, tint, own: own.is_some(), clear: Material::usual(kind), shadow: true, box_size: 0, tab_from: None }
+        Material { kind, light, tint, own: own.is_some(), system_mica: kind == Kind::Mica && own.is_none(), clear: Material::usual(kind), shadow: true, box_size: 0, tab_from: None }
     }
 
     /// How clear one is until that is chosen, in percent.
@@ -113,17 +115,22 @@ impl Material {
 
     /// As clear as chosen (0 to 1), if it was.
     pub fn cleared(self, clear: Option<f32>) -> Material {
-        Material { clear: clear.map_or(self.clear, |c| (c.clamp(0.0, 1.0) * 100.0).round() as u8), ..self }
+        let Some(c) = clear else { return self };
+        Material { clear: (c.clamp(0.0, 1.0) * 100.0).round() as u8, system_mica: false, ..self }
     }
 
     /// The gray of Windows' tint, how much of the tint's color it takes on and how much of its
     /// brightness: what they are at some clearnesses, and between those on the line from one to the next.
     /// (An Acrylic at 50 is the taskbar's: `AcrylicBackgroundFillColorBase`, compared with a real one.)
     fn parts(&self) -> (f32, f32, f32) {
+        // Microsoft.UI.Composition.SystemBackdrops.MicaController, Kind=Base:
+        // the gray tint contributes 50% / 80% color, but always 100% luminosity.
+        if self.system_mica {
+            return if self.light { (243.0, 0.5, 1.0) } else { (32.0, 0.8, 1.0) };
+        }
         let t = |v: u8| f32::from(v);
         let all: &[(f32, f32, f32, f32)] = &match (self.kind == Kind::Mica, self.light, self.own) {
-            // (Windows' own Mica takes on all of the brightness, and 0.8 and 0.5 of the color. Over
-            // a box's worth of wallpaper nothing was left to see of it.)
+            // Keep the response of every explicitly chosen slider position.
             (true, false, false) => [(0.0, t(0x20), 1.0, 1.0), (50.0, t(0x20), 0.4, 0.8), (50.0, t(0x20), 0.4, 0.8), (100.0, t(0x20), 0.1, 0.4)],
             (true, true, false) => [(0.0, t(0xF3), 1.0, 1.0), (50.0, t(0xF3), 0.25, 0.8), (50.0, t(0xF3), 0.25, 0.8), (100.0, t(0xF3), 0.0, 0.35)],
             (false, false, false) => [(0.0, t(0x20), 1.0, 1.0), (50.0, t(0x20), 0.5, 0.96), (65.0, t(0x2C), 0.15, 0.96), (100.0, t(0x2C), 0.0, 0.5)],
@@ -257,15 +264,38 @@ mod tests {
     }
 
     #[test]
-    fn mica_shows_what_is_behind_it() {
-        // Two places of one wallpaper are two colors, also in a color of one's own.
-        for own in [None, Some((0xA3, 0x2A, 0x6E)), Some((0xF7, 0xE1, 0xC5))] {
-            for light in [true, false] {
-                let m = Material::new(Kind::Mica, light, own);
-                let (a, b) = (m.over(rgba(90, 60, 20, 1.0)), m.over(rgba(20, 30, 90, 1.0)));
-                let apart = (a.r - b.r).abs().max((a.g - b.g).abs()).max((a.b - b.b).abs()) * 255.0;
-                assert!(apart > 12.0, "{m:?}: {apart}");
+    fn stock_mica_uses_the_windows_base_recipe() {
+        for (light, gray, opacity) in [(false, 0x20, 0.8), (true, 0xF3, 0.5)] {
+            let m = Material::new(Kind::Mica, light, None).cleared(None);
+            assert_eq!(m.plain(), rgba(gray, gray, gray, 1.0));
+            assert_eq!(m.strengths(), (opacity, 1.0));
+            for wall in [(0, 0, 0), (255, 255, 255), (0, 0, 255), (255, 0, 0)] {
+                let rgb = m.over(rgba(wall.0, wall.1, wall.2, 1.0));
+                assert!((bright(rgb) * 255.0 - f32::from(gray)).abs() < 0.01, "{light} {wall:?}: {rgb:?}");
             }
+        }
+        // Native dark window and its blurred wallpaper sampled at the same point before c1ac760.
+        let m = Material::new(Kind::Mica, false, None);
+        let wall = rgba(33, 26, 10, 1.0);
+        let rgb = |c: Color| [c.r, c.g, c.b].map(|v| (v * 255.0).round() as u8);
+        let old = m.cleared(Some(0.5)).over(wall);
+        assert_eq!(rgb(old), [35, 31, 21]);
+        assert!(near(m.over(wall), (33, 32, 29), 1.1));
+        println!("native dark reference [33, 32, 29], old default {:?}, restored {:?}", rgb(old), rgb(m.over(wall)));
+    }
+
+    #[test]
+    fn manual_mica_and_non_windows_colors_keep_their_strength() {
+        for (light, middle, high) in [(false, (0.4, 0.8), (0.1, 0.4)), (true, (0.25, 0.8), (0.0, 0.35))] {
+            for step in 0..=100 {
+                let clear = step as f32 / 100.0;
+                let (a, b, t) = if step <= 50 { ((1.0, 1.0), middle, clear * 2.0) } else { (middle, high, clear * 2.0 - 1.0) };
+                let (c, l) = Material::new(Kind::Mica, light, None).cleared(Some(clear)).strengths();
+                assert!((c - (a.0 + (b.0 - a.0) * t)).abs() < 0.0001 && (l - (a.1 + (b.1 - a.1) * t)).abs() < 0.0001);
+            }
+        }
+        for (tint, expected) in [((0xA3, 0x2A, 0x6E), (0.65, 0.75)), ((0xF7, 0xE1, 0xC5), (0.6, 0.8))] {
+            assert_eq!(Material::new(Kind::Mica, false, Some(tint)).strengths(), expected);
         }
     }
 
