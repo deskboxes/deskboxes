@@ -231,6 +231,15 @@ impl ScreenRt {
 }
 
 impl App {
+    /// The active slot lives on App; all the other surfaces/frames live in their own slots.
+    pub fn all_frames_ready(&self) -> bool {
+        !self.screens_sig.is_empty() && self.current_frames_ready()
+    }
+    fn current_frames_ready(&self) -> bool {
+        presented(self.expected_screens, self.surf.is_some() && self.frame_ok, self.screens.iter().enumerate()
+            .filter(|(k, _)| *k != self.cur).map(|(_, s)| s.surf.is_some() && s.frame_ok))
+    }
+
     /// More than one screen.
     pub fn multi_screen(&self) -> bool {
         self.screens.len() > 1
@@ -550,6 +559,10 @@ impl App {
         }
         let (wpx, hpx) = ((cr.right - cr.left).max(1) as u32, (cr.bottom - cr.top).max(1) as u32);
         s.surf = Surface::new(&self.gpu, hwnd, wpx, hpx, self.over_wallpaper).map_err(|e| log::warn!("screen {}: surface: {e}", m.id)).ok();
+        if s.surf.is_none() {
+            unsafe { let _ = DestroyWindow(hwnd); }
+            return None;
+        }
         s.hwnd = hwnd;
         s.origin_px = origin;
         s.scale = scale;
@@ -581,6 +594,11 @@ impl App {
                 self.screens.push(s);
             }
         }
+        if self.surf.is_none() || !complete_set(self.expected_screens, self.screens.len()) {
+            self.screens_sig.clear(); // a missing worker window is not a disconnected monitor
+            self.screens_again();
+            return;
+        }
         if !self.multi_screen() && scr::current(&self.layout).is_empty() && self.layout.screens.len() <= 1 {
             // One screen, as before: only noted.
             self.arrange_screens();
@@ -593,6 +611,7 @@ impl App {
             self.load_wallpaper();
         }
         self.use_screen(0);
+        self.others_dirty = true;
         self.draw();
         for s in &self.screens[1..] {
             unsafe {
@@ -636,6 +655,7 @@ impl App {
         if ms.is_empty() {
             return;
         }
+        self.expected_screens = ms.len();
         self.device_better();
         let sig = signature(&ms);
         if sig == self.screens_sig {
@@ -643,7 +663,8 @@ impl App {
         }
         log::info!("display change: screens now {sig}");
         let same_screens = ms.len() == self.screens.len() && ms.iter().zip(&self.screens).all(|(m, s)| m.id == s.mon.id && m.rect == s.mon.rect && m.dpi == s.mon.dpi);
-        if same_screens {
+        let surfaces = self.surf.is_some() && self.screens.iter().enumerate().all(|(k, s)| k == self.cur || s.surf.is_some());
+        if same_screens && surfaces {
             self.work_areas_changed(ms, sig);
         } else {
             self.rebuild_screens(ms);
@@ -713,61 +734,68 @@ impl App {
                 fresh.push(s);
             }
         }
-        if fresh.is_empty() {
-            log::error!("display change: no screen could be made; keeping the old ones");
-            self.screens_again();
+        self.expected_screens = ms.len();
+        if !complete_set(ms.len(), fresh.len()) {
+            log::warn!("display change: made {} of {} screens; keeping the old windows", fresh.len(), ms.len());
+            discard_windows(fresh);
+            self.incomplete_handoff();
             return false;
         }
-        // Put the active screen back in its slot so all its resources go with the old windows.
+        // Keep the entire old set (including its presented buffers) alive until *every* new
+        // screen commits. Don't rearrange or save pages against an incomplete monitor list.
+        let prior_layout = self.layout.clone();
         self.swap_rt(0);
-        let mut old = std::mem::take(&mut self.screens);
-        for s in &mut old {
-            s.surf = None;
-        }
-        unsafe {
-            for h in old.iter().map(|s| s.hwnd) {
-                if IsWindow(Some(h)).as_bool() {
-                    let _ = windows::Win32::System::Ole::RevokeDragDrop(h);
-                    crate::uia::forget(h);
-                    let _ = DestroyWindow(h);
-                }
-            }
-        }
-        drop(old);
-        self.screens = fresh;
+        let old = std::mem::replace(&mut self.screens, fresh);
         self.cur = 0;
-        // Slot 0's values into the App's own fields.
         self.swap_rt(0);
-        if self.screens.len() == ms.len() {
-            self.screens_tries = 0;
-            self.screens_sig = signature(&ms);
-        } else {
-            let made: Vec<Monitor> = self.screens.iter().map(|s| s.mon.clone()).collect();
-            log::warn!("display change: {} of {} screens could be made", made.len(), ms.len());
-            // (Given up: taken for all there is, until the displays change again.)
-            self.screens_sig = signature(if self.screens_again() { &made } else { &ms });
-        }
-        self.arrange_screens();
         let n = self.screens.len();
         for k in (0..n).rev() {
             self.use_screen(k);
             self.load_wallpaper();
             self.labels_rescaled();
         }
+        self.others_dirty = true;
+        self.draw();
+        if !self.current_frames_ready() {
+            self.use_screen(0);
+            self.swap_rt(0);
+            let rejected = std::mem::replace(&mut self.screens, old);
+            self.swap_rt(0);
+            self.layout = prior_layout;
+            self.others_dirty = true;
+            discard_windows(rejected);
+            self.incomplete_handoff();
+            return false;
+        }
+        // The new set has a committed frame. Publish the layout for the verified topology.
+        self.screens_tries = 0;
+        self.screens_sig = signature(&ms);
+        self.arrange_screens();
         self.layout_changed();
         self.draw();
-        let ok = self.frame_ok;
+        let ok = self.all_frames_ready();
         for k in 0..n {
             let h = if k == self.cur { self.hwnd } else { self.screens[k].hwnd };
             unsafe {
                 let _ = ShowWindow(h, if self.desktop_mode { SW_SHOWNA } else { SW_SHOW });
             }
         }
-        if self.desktop_mode && !self.args.no_hide && ok {
-            deskboxes_shell::hide::set_hidden(true);
+        discard_windows(old);
+        if self.desktop_mode && !self.args.no_hide {
+            if ok && !self.hide_after_scan && (self.scanned_once || self.stats.snapshot_items > 0) {
+                deskboxes_shell::hide::set_hidden(true);
+            } else if !ok {
+                deskboxes_shell::hide::restore();
+            }
         }
-        log::info!("screens made anew: {n}");
-        true
+        log::info!("screens made anew: {n}, all presented: {ok}");
+        ok
+    }
+
+    fn incomplete_handoff(&mut self) {
+        self.screens_sig.clear();
+        if self.desktop_mode && !self.args.no_hide { deskboxes_shell::hide::restore(); }
+        self.screens_again();
     }
 
     /// Look at the screens again in a few seconds, at most five times in a row. Whether it will.
@@ -800,3 +828,46 @@ impl App {
 
 /// The screens are looked at again (`screens_due`).
 pub const T_SCREENS: usize = 61;
+
+fn discard_windows(mut screens: Vec<ScreenRt>) {
+    for s in &mut screens {
+        s.surf = None;
+        unsafe {
+            if IsWindow(Some(s.hwnd)).as_bool() {
+                let _ = windows::Win32::System::Ole::RevokeDragDrop(s.hwnd);
+                crate::uia::forget(s.hwnd);
+                let _ = DestroyWindow(s.hwnd);
+            }
+        }
+    }
+}
+
+fn complete_set(expected: usize, made: usize) -> bool { expected != 0 && made == expected }
+fn presented(expected: usize, active: bool, others: impl Iterator<Item=bool>) -> bool {
+    if !active { return false; }
+    let mut count = 1;
+    for ready in others {
+        if !ready { return false; }
+        count += 1;
+    }
+    complete_set(expected, count)
+}
+
+#[cfg(test)]
+mod audit_handoff {
+    use super::*;
+    #[test]
+    fn audit_handoff_requires_every_expected_frame() {
+        assert!(!presented(2, true, [false].into_iter()));
+        assert!(!presented(2, true, [].into_iter()));
+        assert!(presented(2, true, [true].into_iter()));
+        assert!(presented(1, true, [].into_iter()));
+        assert!(!presented(1, false, [].into_iter()));
+    }
+    #[test]
+    fn audit_partial_rebuild_is_not_a_complete_replacement() {
+        assert!(!complete_set(2, 1));
+        assert!(complete_set(2, 2));
+        assert!(!complete_set(0, 0));
+    }
+}

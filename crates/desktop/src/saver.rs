@@ -225,6 +225,43 @@ mod audit_tests {
     }
 
     #[test]
+    fn audit_new_or_safely_preserved_layout_can_still_save() {
+        let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let root = std::env::temp_dir().join(format!("dbx-audit-startup-control-{}", std::process::id()));
+        let layouts = root.join("layouts");
+        let path = persist::layout_path(&layouts, "desktop");
+        let (_, new) = LayoutAccess::from_read(&path, persist::load_layout_checked(&layouts, "desktop"));
+        assert!(matches!(new, LayoutAccess::Normal));
+        new.queue(job(&root, 11)); assert!(flush(Duration::from_secs(3)));
+        assert_eq!(persist::load_layout(&layouts,"desktop").unwrap().widgets[0].id, 11);
+        std::fs::write(&path, b"future schema fixture").unwrap();
+        let (_, protected) = LayoutAccess::from_read(&path, persist::load_layout_checked(&layouts, "desktop"));
+        let LayoutAccess::Fallback(Some(ref copy)) = protected else { panic!("missing recovery copy") };
+        assert_eq!(std::fs::read(copy).unwrap(), b"future schema fixture");
+        protected.queue(job(&root, 17)); assert!(flush(Duration::from_secs(3)));
+        assert_eq!(persist::load_layout(&layouts,"desktop").unwrap().widgets[0].id, 17);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn audit_snapshot_failure_is_retained_and_superseded_by_newer_snapshot() {
+        let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let root = std::env::temp_dir().join(format!("dbx-audit-snapshot-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("parent"), b"keep").unwrap();
+        let path = root.join("parent").join("snapshot.bin");
+        snapshot(SnapshotJob { path: path.clone(), snap: SnapshotParts { source_id: "old".into(), ..Default::default() } });
+        assert!(flush_result(Duration::from_secs(3)).unwrap_err().to_string().contains("snapshot"));
+        std::fs::remove_file(root.join("parent")).unwrap();
+        let newer = SnapshotParts { source_id: "new".into(), ..Default::default() };
+        let want = newer.encode();
+        snapshot(SnapshotJob { path: path.clone(), snap: newer });
+        assert!(flush(Duration::from_secs(3)));
+        assert_eq!(std::fs::read(path).unwrap(), want);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn audit_unwritten_save_is_not_acknowledged_and_can_retry() {
         let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("dbx-audit-saver-{}", std::process::id()));

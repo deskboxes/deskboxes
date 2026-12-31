@@ -353,13 +353,32 @@ impl App {
     }
 }
 
+/// Publish a complete new named layout without replacing a pre-existing one. MoveFileW is
+/// same-directory and does not replace existing files (unlike std::fs::rename on Windows).
+fn publish_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::{fs, io::{self, Write}, sync::atomic::AtomicU64};
+    use windows::core::HSTRING;
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    if let Some(dir) = path.parent() { fs::create_dir_all(dir)?; }
+    let tmp = path.with_extension(format!("import.{}.{}.tmp", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+    let mut f = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+    let result = f.write_all(bytes).and_then(|_| f.sync_all());
+    drop(f);
+    let result = result.and_then(|_| unsafe {
+        windows::Win32::Storage::FileSystem::MoveFileW(&HSTRING::from(tmp.as_os_str()), &HSTRING::from(path.as_os_str()))
+            .map_err(|e| io::Error::from_raw_os_error(e.code().0 & 0xffff))
+    });
+    if result.is_err() { let _ = fs::remove_file(tmp); }
+    result
+}
+
 /// Commit on this process's writer thread boundary. On a recoverable error, undo only this
 /// import's writes, in reverse order. This isn't a transaction across power loss.
 fn publish_import(
     layouts: &Path, topology: &str, dir: &Path, settings_path: &Path,
     layout: &MonitorLayout, settings: &Settings, incoming: Vec<(String, MonitorLayout, Option<String>)>,
 ) -> std::io::Result<()> {
-    use std::{fs, io::{self, Error, ErrorKind, Write}};
+    use std::{fs, io::{self, Error, ErrorKind}};
     fn original(path: &Path) -> io::Result<Option<Vec<u8>>> {
         match fs::read(path) {
             Ok(b) => Ok(Some(b)), Err(e) if e.kind() == ErrorKind::NotFound => Ok(None), Err(e) => Err(e),
@@ -375,14 +394,11 @@ fn publish_import(
             if !crate::saved::is_id(&id) { continue; }
             let path = persist::layout_path(dir, &id);
             let bytes = persist::try_layout_bytes(&id, &m).map_err(Error::other)?;
-            fs::create_dir_all(dir)?;
-            // Never replace an existing named layout, even if it appeared during import.
-            let mut f = match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-                Ok(f) => f, Err(e) if e.kind() == ErrorKind::AlreadyExists => continue, Err(e) => return Err(e),
-            };
-            undo.push((path, None));
-            f.write_all(&bytes)?;
-            f.sync_all()?;
+            match publish_new(&path, &bytes) {
+                Ok(()) => undo.push((path, None)),
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
             if let Some(name) = name { added.insert(id, name); }
         }
         if !added.is_empty() {
@@ -506,6 +522,38 @@ mod tests {
             std::fs::remove_dir_all(&root).unwrap();
             assert_eq!(actual,(accepted,accepted,accepted,true),"locked {blocked}");
         }
+    }
+
+    #[test]
+    fn audit_import_keeps_existing_named_bytes_and_restores_missing_active() {
+        use std::{fs, os::windows::fs::OpenOptionsExt};
+        let root = std::env::temp_dir().join(format!("dbx-import-control-{}", std::process::id()));
+        let (layouts, saved, settings) = (root.join("layouts"), root.join("saved"), root.join("settings.json"));
+        fs::create_dir_all(&saved).unwrap();
+        let m = MonitorLayout::default();
+        let (existing, new) = ("20261231010001", "20261231010002");
+        let existing_path = persist::layout_path(&saved, existing);
+        fs::write(&existing_path, b"don't replace").unwrap();
+        let names = saved.join("names.json");
+        let old_names = br#"{  "20261231010001" : "Original"  }"#;
+        fs::write(&names, old_names).unwrap();
+        persist::save_settings(&settings, &Settings::default()).unwrap();
+        let lock = fs::OpenOptions::new().read(true).share_mode(0).open(&settings).unwrap();
+        let r = publish_import(&layouts, "desktop", &saved, &settings, &m, &Settings::default(),
+            vec![(existing.into(), m.clone(), Some("Overwrite".into())),(new.into(),m.clone(), Some("New".into()))]);
+        drop(lock);
+        assert!(r.is_err());
+        assert_eq!(fs::read(&existing_path).unwrap(), b"don't replace");
+        assert_eq!(fs::read(&names).unwrap(), old_names);
+        assert!(!persist::layout_path(&layouts, "desktop").exists() && !persist::layout_path(&saved, new).exists());
+        assert_eq!(fs::read_dir(&saved).unwrap().count(), 2);
+        // The same import now succeeds. The existing named layout and its display name aren't overwritten.
+        publish_import(&layouts, "desktop", &saved, &settings, &m, &Settings::default(),
+            vec![(existing.into(), m.clone(), Some("Overwrite".into())),(new.into(),m.clone(), Some("New".into()))]).unwrap();
+        assert_eq!(fs::read(&existing_path).unwrap(), b"don't replace");
+        assert_eq!(crate::saved::read_names(&saved)[existing], "Original");
+        assert_eq!(crate::saved::read_names(&saved)[new], "New");
+        fs::remove_dir_all(&root).unwrap();
     }
 
     fn item(name: &str, public: bool) -> ExportItem {

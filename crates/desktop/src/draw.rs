@@ -818,7 +818,7 @@ impl App {
         let nothing = matches!(res, Ok(Some(r::Drawn::Nothing)));
         self.stats.still_draws += nothing as usize;
         self.stats.part_draws += matches!(res, Ok(Some(r::Drawn::Parts(_)))) as usize;
-        self.frame_ok = match res.and_then(|_| if nothing { Ok(()) } else { self.gpu.commit() }) {
+        self.frame_ok = match res.and_then(|_| commit_frame(self.frame_ok, nothing, || self.gpu.commit())) {
             Ok(()) => true,
             Err(e) => {
                 self.draw_failed(&e);
@@ -2743,4 +2743,21 @@ fn private_lines(name: &str, lay: Option<&r::TextLayout>, beside: bool, label: R
         }
     }
     vec![(count(name).min(18), if beside { label.y + label.h / 2.0 } else { label.y + 9.0 })]
+}
+
+fn commit_frame<E>(presented: bool, unchanged: bool, commit: impl FnOnce() -> Result<(), E>) -> Result<(), E> {
+    if unchanged && presented { Ok(()) } else { commit() }
+}
+
+#[cfg(test)]
+mod audit_commit {
+    use super::commit_frame;
+    #[test]
+    fn audit_failed_commit_is_retried_on_unchanged_frame() {
+        let mut attempts = 0;
+        let first = commit_frame(false, false, || { attempts += 1; Err("commit failed") });
+        let retry = commit_frame(first.is_ok(), true, || { attempts += 1; Ok::<_, &str>(()) });
+        let still = commit_frame(retry.is_ok(), true, || { attempts += 1; Ok::<_, &str>(()) });
+        assert_eq!((first.is_err(), retry.is_ok(), still.is_ok(), attempts), (true, true, true, 2));
+    }
 }

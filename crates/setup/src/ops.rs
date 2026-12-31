@@ -292,6 +292,7 @@ pub enum Failure {
     Shortcut(String),
     /// Uninstalling: how many files stayed, and one of them.
     FilesLeft(usize, String),
+    UnverifiedManifest(String),
     Other(String),
 }
 
@@ -820,14 +821,16 @@ fn install_steps(p: &Payload, o: &InstallOptions, report: &dyn Fn(Report), keep:
     let un_len = std::fs::metadata(stage.join(UNINSTALLER)).map(|m| m.len()).unwrap_or(0);
     let mut rel: Vec<String> = p.header.files.iter().map(|f| f.path.clone()).collect();
     rel.push(UNINSTALLER.into());
-    let replaced = replace_files(&stage, &o.dir, &rel);
+    let previous_manifest = read_manifest(&o.dir);
+    let manifest = Manifest { version: p.header.app_version.clone(), files: p.header.files.iter().map(|f| f.path.clone()).collect() };
+    let replaced = publish_install(&stage, &o.dir, &rel, &manifest);
     let _ = std::fs::remove_dir_all(&stage);
     let leftovers = replaced.map_err(|e| Failure::Other(e.to_string()))?;
     report(Report::Fraction(0.91));
 
     // Files of the previous version that this one no longer has.
     let new_files: std::collections::HashSet<String> = p.header.files.iter().map(|f| f.path.to_lowercase()).collect();
-    if let Some(m) = read_manifest(&o.dir) {
+    if let Some(m) = previous_manifest {
         for f in m.files.iter().filter(|f| !new_files.contains(&f.to_lowercase())) {
             let fp = o.dir.join(f);
             if std::fs::remove_file(&fp).is_ok() {
@@ -837,8 +840,6 @@ fn install_steps(p: &Payload, o: &InstallOptions, report: &dyn Fn(Report), keep:
             }
         }
     }
-    let m = Manifest { version: p.header.app_version.clone(), files: p.header.files.iter().map(|f| f.path.clone()).collect() };
-    std::fs::write(o.dir.join(MANIFEST), serde_json::to_vec_pretty(&m).unwrap_or_default()).map_err(|e| Failure::Other(e.to_string()))?;
     for l in leftovers {
         let _ = std::fs::remove_file(l);
     }
@@ -846,7 +847,10 @@ fn install_steps(p: &Payload, o: &InstallOptions, report: &dyn Fn(Report), keep:
     if let Some(old) = old.as_ref().filter(|_| moved) {
         if old.dir.join(MANIFEST).exists() {
             log(&format!("removing the previous install at {}", old.dir.display()));
-            remove_files(&old.dir);
+            match uninstall_files(&old.dir) {
+                Ok(files) => { remove_files(&old.dir, &files); }
+                Err(e) => log(&format!("old install kept: {e:?}")),
+            }
         }
     }
     report(Report::Fraction(0.93));
@@ -902,10 +906,9 @@ fn install_steps(p: &Payload, o: &InstallOptions, report: &dyn Fn(Report), keep:
 
 /// Remove the files `dir`'s install.json lists, the manifest and the uninstaller (unless it is
 /// the running exe), then the folders they leave empty.
-fn remove_files(dir: &Path) -> Vec<PathBuf> {
+fn remove_files(dir: &Path, files: &[String]) -> Vec<PathBuf> {
     let mut failed = vec![];
     let me = std::env::current_exe().ok();
-    let files: Vec<String> = read_manifest(dir).map(|m| m.files).unwrap_or_default();
     let running = me.as_ref().and_then(|p| std::fs::canonicalize(p).ok());
     remove_old_staging(dir);
     let special = |f: &str| f.eq_ignore_ascii_case(MANIFEST) || f.eq_ignore_ascii_case(UNINSTALLER);
@@ -931,7 +934,7 @@ fn remove_files(dir: &Path) -> Vec<PathBuf> {
             remove_empty_dirs(parent, dir);
         }
     }
-    remove_old_leftovers(dir, &files);
+    remove_old_leftovers(dir, files);
     let _ = std::fs::remove_dir(dir);
     failed
 }
@@ -948,6 +951,7 @@ pub struct UninstallOptions {
 
 pub fn uninstall(o: &UninstallOptions, report: &dyn Fn(Report)) -> Result<(), Failure> {
     log(&format!("uninstall from {} (remove data={})", o.dir.display(), o.remove_data));
+    let files = uninstall_files(&o.dir)?;
     report(Report::Step(Step::Restoring));
     report(Report::Fraction(0.0));
     // Remove/stop the logon task before stopping the core so Action 2 (`--after`) does not race with file removal.
@@ -970,7 +974,7 @@ pub fn uninstall(o: &UninstallOptions, report: &dyn Fn(Report)) -> Result<(), Fa
     report(Report::Fraction(0.45));
 
     report(Report::Step(Step::Removing));
-    let failed = remove_files(&o.dir);
+    let failed = remove_files(&o.dir, &files);
     report(Report::Fraction(0.85));
     // (Not all of Deskboxes could be removed: the user's layouts and settings stay, for a copy
     // that is still there or a second try.)
@@ -1012,4 +1016,65 @@ pub fn schedule_self_delete(dir: &Path) {
     let script = format!("ping -n 3 127.0.0.1 >nul & del /f /q \"{}\" & rmdir \"{}\"", me.display(), dir.display());
     let r = std::process::Command::new("cmd.exe").args(["/d", "/c"]).raw_arg(&script).current_dir(std::env::temp_dir()).creation_flags(CREATE_NO_WINDOW).spawn();
     log(&format!("self-delete scheduled: {}", r.is_ok()));
+}
+
+/// Publish the ownership manifest as part of the existing per-file rollback group, not after
+/// replacing the executable. No operating-system registration or setup UI is involved here.
+fn publish_install(stage: &Path, dir: &Path, rel: &[String], manifest: &Manifest) -> std::io::Result<Vec<PathBuf>> {
+    let bytes = serde_json::to_vec_pretty(manifest).map_err(std::io::Error::other)?;
+    std::fs::write(stage.join(MANIFEST), bytes)?;
+    let mut group = rel.to_vec();
+    group.push(MANIFEST.into());
+    replace_files(stage, dir, &group)
+}
+
+/// Ownership preflight used before unregistering the installation or touching private data.
+fn uninstall_files(dir: &Path) -> Result<Vec<String>, Failure> {
+    let path = dir.join(MANIFEST);
+    let unreadable = || Failure::UnverifiedManifest(path.display().to_string());
+    let bytes = std::fs::read(&path).map_err(|_| unreadable())?;
+    let m: Manifest = serde_json::from_slice(&bytes).map_err(|_| unreadable())?;
+    if m.files.is_empty() || m.files.iter().any(|f| !crate::payload::valid_relative_path(f)) {
+        return Err(unreadable());
+    }
+    Ok(m.files)
+}
+
+#[cfg(test)]
+mod audit_manifest {
+    use super::*;
+    #[test]
+    fn audit_locked_manifest_rolls_back_replacement_bytes() {
+        use std::os::windows::fs::OpenOptionsExt;
+        for locked in [true, false] {
+            let root = std::env::temp_dir().join(format!("dbx-audit-publish-{}-{locked}", std::process::id()));
+            let (stage, dir) = (root.join("stage"), root.join("installed"));
+            std::fs::create_dir_all(&stage).unwrap();
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("app.bin"), b"old bytes").unwrap();
+            std::fs::write(dir.join(MANIFEST), br#"{"version":"old","files":["app.bin"]}"#).unwrap();
+            std::fs::write(stage.join("app.bin"), b"new bytes").unwrap();
+            let lock = locked.then(|| std::fs::OpenOptions::new().read(true).share_mode(0).open(dir.join(MANIFEST)).unwrap());
+            let m = Manifest { version: "new".into(), files: vec!["app.bin".into()] };
+            let result = publish_install(&stage, &dir, &m.files, &m);
+            drop(lock);
+            let actual = (result.is_ok(), std::fs::read(dir.join("app.bin")).unwrap(), read_manifest(&dir).unwrap().version);
+            std::fs::remove_dir_all(&root).unwrap();
+            assert_eq!(actual, (!locked, if locked { b"old bytes" } else { b"new bytes" }.to_vec(), if locked { "old" } else { "new" }.to_owned()));
+        }
+    }
+    #[test]
+    fn audit_missing_or_damaged_manifest_is_not_success() {
+        let dir = std::env::temp_dir().join(format!("dbx-audit-manifest-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("unrelated.txt"), b"keep").unwrap();
+        let missing = uninstall_files(&dir).is_err();
+        std::fs::write(dir.join(MANIFEST), b"bad").unwrap();
+        let damaged = uninstall_files(&dir).is_err();
+        std::fs::write(dir.join(MANIFEST), br#"{"version":"1","files":["deskboxes.exe"]}"#).unwrap();
+        let valid = uninstall_files(&dir).is_ok_and(|f| f == ["deskboxes.exe"]);
+        let unrelated = std::fs::read(dir.join("unrelated.txt")).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((missing, damaged, valid, unrelated.as_slice()), (true, true, true, b"keep".as_slice()));
+    }
 }

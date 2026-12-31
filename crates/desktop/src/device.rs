@@ -34,6 +34,7 @@ pub struct DeviceState {
     failed: Option<(usize, std::time::Instant)>,
     /// It is gone, and this many tries for a new one failed: nothing is drawn meanwhile.
     pub lost: Option<usize>,
+    target_lost: bool,
     watch: Option<Watch>,
 }
 
@@ -96,7 +97,8 @@ impl App {
     /// frame.)
     pub fn draw_failed(&mut self, e: &windows::core::Error) {
         log::warn!("draw: {e}");
-        if deskboxes_render::device_lost(e) || self.gpu.lost().is_some() {
+        self.device.target_lost |= deskboxes_render::device_lost(e);
+        if self.device.target_lost || self.gpu.lost().is_some() {
             tell_gone();
         } else {
             self.draw_later();
@@ -132,10 +134,10 @@ impl App {
             return;
         }
         let why = self.gpu.lost();
-        if why.is_none() && !force {
+        if !should_recreate(why.is_some(), std::mem::take(&mut self.device.target_lost), force) {
             return;
         }
-        log::error!("graphics device lost ({}); making everything on a new one", why.map(|e| e.to_string()).unwrap_or_else(|| "test".into()));
+        log::error!("graphics device lost ({}); making everything on a new one", why.map(|e| e.to_string()).unwrap_or_else(|| if force { "fixture".into() } else { "render target invalid".into() }));
         self.device.watch = None;
         self.device.lost = Some(0);
         self.device_retry();
@@ -150,7 +152,7 @@ impl App {
                     log::info!("graphics device: a hardware one is there again");
                     self.device.watch = None;
                     self.device_replace(gpu);
-                    if !self.frame_ok {
+                    if !self.all_frames_ready() {
                         self.device.lost = Some(0);
                         self.device_retry();
                     }
@@ -169,7 +171,7 @@ impl App {
         let failed = match Gpu::again(n >= SOFTWARE_FROM) {
             Ok(gpu) => {
                 self.device_replace(gpu);
-                if self.frame_ok {
+                if self.all_frames_ready() {
                     return;
                 }
                 // (Gone again already, or the surfaces could not be made.)
@@ -178,6 +180,8 @@ impl App {
             Err(e) => e.to_string(),
         };
         self.device.lost = Some(n + 1);
+        // Keep a usable desktop during the bounded retry sequence, not only after it exhausts.
+        if n == 0 && self.desktop_mode && !self.args.no_hide { deskboxes_shell::hide::restore(); }
         let Some(wait) = RETRY.get(n) else {
             log::error!("graphics device: {failed}; giving up");
             // Nothing on screen to show the icons: Explorer's own come back, and the watchdog
@@ -210,6 +214,7 @@ impl App {
         self.front_forget();
         for s in &mut self.screens {
             s.surf = None;
+            s.frame_ok = false;
             s.wall = None;
             s.wall_src = None;
             s.backdrops.clear();
@@ -229,6 +234,7 @@ impl App {
         // (The old device's last word: its windows let go of.)
         let _ = self.gpu.commit();
         self.gpu = gpu;
+        self.device.target_lost = false; // ignore a stale signal from the retired device
         self.live.windows_anew(self.gpu.software);
         let mut complete = true;
         for k in (0..n).filter(|k| *k != cur).chain([cur]) {
@@ -252,9 +258,23 @@ impl App {
         self.others_dirty = true;
         self.widget_tick();
         self.draw();
-        if self.frame_ok {
+        if self.all_frames_ready() {
             self.watch_device();
             log::info!("graphics device: everything made again in {:.0} ms{}", t.elapsed().as_secs_f64() * 1000.0, if self.gpu.software { " (software)" } else { "" });
         }
+    }
+}
+
+fn should_recreate(removed: bool, target_lost: bool, force: bool) -> bool { removed || target_lost || force }
+
+#[cfg(test)]
+mod audit_target {
+    use super::*;
+    #[test]
+    fn audit_recreate_target_is_not_dropped_if_d3d_is_healthy() {
+        let err = windows::core::Error::from(windows::Win32::Foundation::D2DERR_RECREATE_TARGET);
+        assert!(should_recreate(false, deskboxes_render::device_lost(&err), false));
+        assert!(!should_recreate(false, false, false)); // a stale signal after replacement
+        assert!(should_recreate(true, false, false));
     }
 }

@@ -830,6 +830,7 @@ pub struct App {
     pub others_on: Vec<isize>,
     /// The screens as last found (a display change that keeps them changes nothing).
     pub screens_sig: String,
+    pub expected_screens: usize,
     /// How often in a row not every screen could be made (`App::rebuild_screens`).
     pub screens_tries: u32,
     /// Fixture screens (`--screens`), as test windows.
@@ -1864,7 +1865,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
     // 0.1.3 there was one per main-screen size: that one is read the first time.
     let topology = LAYOUT_NAME.to_string();
     let legacy_topology = format!("primary-{}x{}-{}", mon_full.right - mon_full.left, mon_full.bottom - mon_full.top, dpi);
-    let from_legacy = !persist::layout_path(&paths.layouts, &topology).exists() && persist::layout_path(&paths.layouts, &legacy_topology).exists();
+    let from_legacy = matches!(persist::layout_path(&paths.layouts, &topology).try_exists(), Ok(false)) && persist::layout_path(&paths.layouts, &legacy_topology).exists();
     let read_name = if from_legacy { legacy_topology.clone() } else { topology.clone() };
     if from_legacy {
         log::info!("layout: reading {legacy_topology} (from now on kept as {topology})");
@@ -1883,7 +1884,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
     if args.desktop_dir.is_none() && crate::token_elevated() {
         notices.push(Notice::Elevated);
     }
-    let first_run = !persist::layout_path(&paths.layouts, &read_name).exists();
+    let first_run = matches!(persist::layout_path(&paths.layouts, &read_name).try_exists(), Ok(false));
     let template_pending = args.first_run_template || (fresh_install && first_run && args.desktop_dir.is_none());
     if fresh_install && first_run && args.desktop_dir.is_none() {
         // A new install: setup asked about the usage ping (a quiet one didn't: it stays off).
@@ -1967,6 +1968,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         others_other: false,
         others_on: vec![],
         screens_sig: crate::screens::signature(&monitors),
+        expected_screens: monitors.len(),
         screens_tries: 0,
         fixture_screens,
         sel: Selection::default(),
@@ -2236,12 +2238,18 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         app.stats.snapshot_items
     );
 
+    app.screens = vec![crate::screens::ScreenRt::empty(monitors[0].clone())];
+    app.add_other_screens(monitors);
+
+    if desktop_mode && !app.args.no_hide && !app.all_frames_ready() && !IsWindowVisible(hide::listview()).as_bool() {
+        hide::restore();
+    }
     // 3. Hide native icons only after our first frame is on screen, and only if that frame shows
     //    the desktop's items (from the snapshot); otherwise after the first scan is drawn.
     if desktop_mode && !app.args.no_hide && app.stats.snapshot_items == 0 {
         app.hide_after_scan = true;
         log::info!("no snapshot: native icons stay until the first scan is drawn");
-    } else if desktop_mode && !app.args.no_hide && !app.frame_ok {
+    } else if desktop_mode && !app.args.no_hide && !app.all_frames_ready() {
         app.hide_after_scan = true;
         log::warn!("the first frame was not drawn: native icons stay until a scan is drawn");
     } else if desktop_mode && !app.args.no_hide {
@@ -2251,8 +2259,6 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         log::info!("PHASE hide_icons ms={:.1} state={s:?}", app.stats.hide_ms);
         app.hide_again_if(&s);
     }
-    app.screens = vec![crate::screens::ScreenRt::empty(monitors[0].clone())];
-    app.add_other_screens(monitors);
     if early {
         app.over_icons_checks = 30;
         SetTimer(Some(app.msg_hwnd), T_OVER_ICONS, 1000, None);
@@ -5431,7 +5437,8 @@ impl App {
         if first && self.hide_after_scan {
             self.hide_after_scan = false;
             self.draw();
-            if !self.frame_ok {
+            if !self.all_frames_ready() {
+                // hide_if_shown can finish the handoff after a later successful draw.
                 log::warn!("the first scan could not be drawn: Explorer's icons stay");
                 return;
             }
@@ -7585,8 +7592,9 @@ impl App {
                     }
                     return;
                 }
-                let ctx = self.menu.as_ref().map(|(_, c)| c.clone());
-                self.on_command(&cmd, ctx);
+                if let Some(ctx) = matching_menu(self.menu.as_ref(), v["id"].as_f64()).cloned() {
+                    self.on_command(&cmd, Some(ctx));
+                }
             }
             // A menu closed for a newer one (a right-click elsewhere while it was open): the new
             // one is the open menu now.
@@ -10150,7 +10158,7 @@ impl App {
             let ms = self.find_monitors();
             if !ms.is_empty() {
                 // (None made: the old windows went with Explorer.)
-                if !self.rebuild_screens(ms) || !self.frame_ok {
+                if !self.rebuild_screens(ms) {
                     log::error!("no frame after the Explorer restart: restoring icons, exiting for a restart");
                     hide::restore();
                     unsafe { PostQuitMessage(4) };
@@ -10171,8 +10179,8 @@ impl App {
                     self.surf = Surface::new(&self.gpu, h, w, hh, self.over_wallpaper).map_err(|e| log::error!("surface: {e}")).ok();
                     let _ = windows::Win32::System::Ole::RegisterDragDrop(h, &crate::droptarget::DropTarget::create(h));
                     self.draw();
-                    if self.surf.is_some() && self.frame_ok {
-                        if !self.args.no_hide {
+                    if self.all_frames_ready() {
+                        if !self.args.no_hide && (self.scanned_once || self.stats.snapshot_items > 0) {
                             hide::set_hidden(true);
                         }
                     } else {
@@ -10392,7 +10400,7 @@ impl App {
     /// Explorer's icons have come back (something else turned them on): they would show through the
     /// desktop, under ours.
     pub fn hide_if_shown(&mut self) {
-        if !self.desktop_mode || self.args.no_hide || self.quitting || self.hide_after_scan || self.hide_tries > 0 || !self.scanned_once {
+        if !self.desktop_mode || self.args.no_hide || self.quitting || self.hide_after_scan || self.hide_tries > 0 || !self.scanned_once || !self.all_frames_ready() {
             return;
         }
         if unsafe { IsWindowVisible(hide::listview()).as_bool() } {
@@ -11219,7 +11227,7 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                     T_WALL_PRE => app.wallpaper_pending(),
                     T_HIDE_RETRY => {
                         let _ = KillTimer(Some(h), T_HIDE_RETRY);
-                        if !app.quitting {
+                        if !app.quitting && !app.hide_after_scan && app.all_frames_ready() && (app.scanned_once || app.stats.snapshot_items > 0) {
                             let s = hide::set_hidden(true);
                             app.hide_again_if(&s);
                         }
@@ -12191,4 +12199,20 @@ unsafe fn under_icons(parent: HWND, ours: HWND) -> bool {
         h = GetWindow(h, GW_HWNDNEXT).unwrap_or_default();
     }
     false
+}
+
+fn matching_menu<T>(menu: Option<&(u32, T)>, id: Option<f64>) -> Option<&T> {
+    menu.filter(|(active, _)| Some(f64::from(*active)) == id).map(|(_, ctx)| ctx)
+}
+
+#[cfg(test)]
+mod audit_menu {
+    use super::matching_menu;
+    #[test]
+    fn audit_late_menu_cannot_act_on_new_box() {
+        let active = Some(&(42, "Games"));
+        assert_eq!(matching_menu(active, Some(41.0)), None);
+        assert_eq!(matching_menu(active, None), None);
+        assert_eq!(matching_menu(active, Some(42.0)), Some(&"Games"));
+    }
 }

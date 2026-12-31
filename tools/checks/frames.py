@@ -17,11 +17,20 @@ def read(path):
 
 def moved(a, b, most=120):
     """By how many rows `b` is `a` moved up (or, less than 0, down)."""
-    a, b = a[:, ::7, 1], b[:, ::7, 1]
-    best = (np.abs(a - b).mean(), 0)
+    a, b = a[:, ::7, :], b[:, ::7, :]
+    # Measure improvement over *the same overlap* in both directions. A changed
+    # patch (or flat field) disappearing off one edge isn't evidence of motion.
+    difference = lambda x, y: np.abs(x - y).mean()
+    best_gain, shift = 0.0, 0
     for d in range(1, min(most, a.shape[0] - 24)):
-        best = min(best, (np.abs(a[d:] - b[:-d]).mean(), d), (np.abs(a[:-d] - b[d:]).mean(), -d))
-    return best[1]
+        for top, bottom, k in [(slice(d, None), slice(None, -d), d),
+                               (slice(None, -d), slice(d, None), -d)]:
+            stationary = min(difference(a[top], b[top]), difference(a[bottom], b[bottom]))
+            if stationary:
+                gain = 1 - difference(a[top], b[bottom]) / stationary
+                if gain > best_gain:
+                    best_gain, shift = gain, k
+    return shift
 
 
 def main():
@@ -40,4 +49,5 @@ def main():
         last = (ms, f)
 
 
-main()
+if __name__ == "__main__":
+    main()

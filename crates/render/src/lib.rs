@@ -139,7 +139,7 @@ unsafe impl Send for SendDevice {}
 /// while the rest of the start (the window, the snapshot, the wallpaper) is a few ms of other
 /// work that can go on meanwhile.
 pub fn start_device() -> PendingDevice {
-    PendingDevice(std::thread::spawn(|| create_device(true).map(|(d, s)| SendDevice(d, s))))
+    PendingDevice(std::thread::spawn(|| create_device(Backend::HardwareOrSoftware).map(|(d, s)| SendDevice(d, s))))
 }
 
 impl PendingDevice {
@@ -169,38 +169,46 @@ impl Factories {
 }
 
 /// The GPU's device, or (`or_software`, none usable) Windows' software one: (device, software).
-fn create_device(or_software: bool) -> R<(ID3D11Device, bool)> {
-    unsafe {
-        let mut dev: Option<ID3D11Device> = None;
-        // (The driver's own threads take about 10 MB and a tenth more processor time here: a frame
-        // is a few hundred small drawings.)
-        let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS;
-        let mut hw = D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), flags, None, D3D11_SDK_VERSION, Some(&mut dev), None, None);
-        // (Long checks: not on the user's GPU.)
-        if cfg!(debug_assertions) && std::env::var_os("DESKBOXES_WARP").is_some() {
-            hw = Err(windows::Win32::Foundation::E_FAIL.into());
-        }
-        let software = hw.is_err();
-        if software {
-            if !or_software {
-                hw?;
-            }
-            // No usable GPU (VM, driver reset): WARP keeps the desktop working.
-            D3D11CreateDevice(None, D3D_DRIVER_TYPE_WARP, HMODULE::default(), flags, None, D3D11_SDK_VERSION, Some(&mut dev), None, None)?;
-        }
-        Ok((dev.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?, software))
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Backend { Hardware, HardwareOrSoftware, Software }
+
+fn retry_backend(software: bool) -> Backend {
+    if software { Backend::Software } else { Backend::Hardware }
+}
+
+/// The only place that chooses a D3D driver. The injected opener lets tests prove which driver
+/// is actually requested without loading either driver.
+fn select_device<D>(policy: Backend, forced: bool, mut open: impl FnMut(bool) -> R<D>) -> R<(D, bool)> {
+    if forced && policy == Backend::Hardware {
+        return Err(windows::Win32::Foundation::E_FAIL.into()); // no hardware-upgrade probe in a software fixture
+    }
+    if forced || policy == Backend::Software { return open(true).map(|d| (d, true)); }
+    match open(false) {
+        Ok(d) => Ok((d, false)),
+        Err(e) if policy == Backend::Hardware => Err(e),
+        Err(_) => open(true).map(|d| (d, true)),
     }
 }
 
-impl Gpu {
-    pub fn new() -> R<Gpu> {
-        Self::again(true)
-    }
+fn create_device(policy: Backend) -> R<(ID3D11Device, bool)> {
+    let forced = cfg!(debug_assertions) && std::env::var_os("DESKBOXES_WARP").is_some();
+    select_device(policy, forced, |software| unsafe {
+        let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS;
+        let mut dev = None;
+        let driver = if software { D3D_DRIVER_TYPE_WARP } else { D3D_DRIVER_TYPE_HARDWARE };
+        D3D11CreateDevice(None, driver, HMODULE::default(), flags, None, D3D11_SDK_VERSION, Some(&mut dev), None, None)?;
+        dev.ok_or_else(|| windows::Win32::Foundation::E_FAIL.into())
+    })
+}
 
-    /// On a new device (the last one is gone); `or_software`: on Windows' own when there is no
-    /// usable GPU.
-    pub fn again(or_software: bool) -> R<Gpu> {
-        let (dev, software) = create_device(or_software)?;
+impl Gpu {
+    pub fn new() -> R<Gpu> { Self::on(Backend::HardwareOrSoftware) }
+
+    /// Early recovery and hardware-upgrade probes use hardware only.
+    pub fn again(software: bool) -> R<Gpu> { Self::on(retry_backend(software)) }
+
+    fn on(policy: Backend) -> R<Gpu> {
+        let (dev, software) = create_device(policy)?;
         let mut g = Self::with_device(dev, Factories::new()?)?;
         g.software = software;
         Ok(g)
@@ -1294,4 +1302,37 @@ pub fn has_font(name: &str) -> bool {
         }
     };
     there().unwrap_or(false)
+}
+
+#[cfg(test)]
+mod audit_backend {
+    use super::*;
+    #[test]
+    fn audit_forced_warp_never_calls_hardware() {
+        let mut opened = Vec::new();
+        let (_, software) = select_device(Backend::HardwareOrSoftware, true, |sw| { opened.push(sw); Ok(()) }).unwrap();
+        assert_eq!((opened, software), (vec![true], true));
+    }
+    #[test]
+    fn audit_normal_start_uses_hardware_then_falls_back_only_if_needed() {
+        let mut opened = Vec::new();
+        select_device(Backend::HardwareOrSoftware, false, |sw| { opened.push(sw); Ok(()) }).unwrap();
+        assert_eq!(opened, [false]);
+        opened.clear();
+        select_device(Backend::HardwareOrSoftware, false, |sw| {
+            opened.push(sw); if sw { Ok(()) } else { Err(windows::Win32::Foundation::E_FAIL.into()) }
+        }).unwrap();
+        assert_eq!(opened, [false, true]);
+        assert!(select_device(Backend::Hardware, true, |_| -> R<()> { panic!("unexpected adapter open") }).is_err());
+    }
+    #[test]
+    fn audit_late_recovery_uses_software_after_downstream_failure() {
+        let mut opened = Vec::new();
+        for n in 0..6 {
+            let (_, sw) = select_device(retry_backend(n >= 3), false, |sw| { opened.push(sw); Ok(()) }).unwrap();
+            // The hardware D3D object exists, but creating its presentation surface always fails.
+            if sw { break; }
+        }
+        assert_eq!(opened, [false, false, false, true]);
+    }
 }

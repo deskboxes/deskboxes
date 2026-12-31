@@ -2656,6 +2656,7 @@ impl App {
         }
         self.media_forget_device();
         self.wid.clip.forget_device();
+        self.wid.screentime.forget_device();
         self.panes_forget_device();
     }
 

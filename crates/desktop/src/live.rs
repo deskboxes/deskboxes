@@ -370,7 +370,7 @@ impl App {
         let new: Vec<isize> = found.into_iter().filter(|h| !self.live.unveiled.contains(h) && unsafe { under_view(host, view, HWND(*h as _)) }).collect();
         // (Not hidden by us yet: looked at again later.)
         let ours = self.desktop_mode && !self.args.no_hide && !self.quitting && !self.hide_after_scan && self.hide_tries == 0 && self.scanned_once;
-        if new.is_empty() || !ours {
+        if new.is_empty() || !ours || !self.all_frames_ready() {
             return;
         }
         self.live.unveiled.extend(&new);

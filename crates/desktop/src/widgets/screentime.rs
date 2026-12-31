@@ -131,6 +131,8 @@ pub(super) struct State {
 }
 
 impl State {
+    pub(super) fn forget_device(&mut self) { self.icons.get_mut().clear(); }
+
     pub(super) fn watch(&mut self, present: bool, path: &Path) {
         if present && self.stop.is_none() {
             self.gen += 1;

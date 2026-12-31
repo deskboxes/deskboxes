@@ -987,6 +987,7 @@ impl History {
 
     /// Make the small picture of `id`. Whether anything is new.
     fn thumb(&mut self, id: u64) -> bool {
+        if self.retry_load.is_some() { return false; }
         let Some(i) = self.items.iter().position(|i| i.id == id && i.thumb.is_none() && !i.plain) else { return false };
         let png = self.png(&self.items[i]);
         let item = &mut self.items[i];
@@ -1074,6 +1075,9 @@ impl History {
 }
 
 fn command(history: &mut History, action: Command, hwnd: HWND, formats: &Formats, privacy: &Privacy) -> Option<&'static str> {
+    if history.retry_load.is_some() && !matches!(&action, Command::Clear | Command::Keep(_)) {
+        return Some("wClipUnavailable");
+    }
     match action {
         Command::Clear => history.clear(),
         Command::Keep(keep) => history.set_keep(keep),
@@ -2153,6 +2157,28 @@ mod tests {
         let count = loaded.items.len();
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!((kept, count), (true, 3), "pin, long payload and both new copies must survive");
+    }
+
+    #[test]
+    fn audit_locked_payload_is_not_swept_and_recovery_without_capture_works() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("dbx-clip-payload-{}",std::process::id()));
+        let long = "abc".repeat(2000);
+        let mut h = History::open(&dir, Keep::Always);
+        h.add(Content::Text(long.clone()), None, now_s());
+        h.items[0].pinned = true;
+        h.write(true);
+        let id = h.items[0].id;
+        let path = dir.join(format!("{id:016x}.dat"));
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+        let mut blocked = History::open(&dir, Keep::Always);
+        assert!(blocked.retry_load.is_some() && blocked.items.is_empty());
+        assert!(!blocked.write(true));
+        drop(lock);
+        assert!(blocked.write(true));
+        assert!(blocked.items[0].pinned && blocked.items[0].content == Content::Text(long));
+        assert_eq!(blocked.items[0].id, id);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
