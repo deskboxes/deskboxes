@@ -419,7 +419,7 @@ fn track(gen: u64, path: &Path, stop: mpsc::Receiver<()>) {
     let use_notifications = window.as_ref().is_some_and(|w| unsafe { WTSRegisterSessionNotification(w.0, NOTIFY_FOR_THIS_SESSION).is_ok() });
     let mut active = unlocked();
     let mut hwnd = unsafe { GetForegroundWindow() };
-    let mut apps = BTreeMap::new();
+    let mut apps = AppNames::default();
     let mut previous = Sample::now(active);
     let mut previous_window = HWND::default();
     let mut previous_pid = 0;
@@ -509,31 +509,10 @@ const APP_ID: PROPERTYKEY = PROPERTYKEY {
 };
 const APP_NAME: PROPERTYKEY = PROPERTYKEY { pid: 4, ..APP_ID };
 
-/// Chromium shares a process between the browser and its installed apps. The window's taskbar
-/// ID matches its Start menu entry, even when the relaunch command is missing. Keep it intact:
-/// Chromium can shorten the app component to make room for a profile suffix.
-fn web_app(hwnd: HWND, names: &mut BTreeMap<String, String>) -> Option<(String, String)> {
-    let store: IPropertyStore = unsafe { SHGetPropertyStoreForWindow(hwnd) }.ok()?;
-    let id = unsafe { store.GetValue(&APP_ID) }.ok()?.to_string();
-    let app = id.split_once("._crx_")?.1.split('.').next()?;
-    if app.is_empty() || !app.bytes().all(|b| matches!(b, b'a'..=b'p')) || id.contains(['\\', '/', ':']) {
-        return None;
-    }
-    // A shell parsing name doubles as the history key and the icon source, including after a restart.
-    let path = format!("{WEB_APP_PREFIX}{id}");
-    if let Some(name) = names.get(&path) {
-        return Some((path, name.clone()));
-    }
-    let name = super::media::start_menu_name(&id).or_else(|| {
-        let text = unsafe { store.GetValue(&APP_NAME) }.ok()?.to_string();
-        let text = text.trim();
-        (!text.is_empty() && !text.starts_with('@')).then(|| text.to_owned())
-    })?;
-    names.insert(path.clone(), name.clone());
-    Some((path, name))
-}
+mod webapps;
+use webapps::{web_app, AppNames};
 
-fn app_identity(hwnd: HWND, pid: u32, names: &mut BTreeMap<String, String>) -> Option<(String, String)> {
+fn app_identity(hwnd: HWND, pid: u32, names: &mut AppNames) -> Option<(String, String)> {
     if pid == 0 {
         return None;
     }
@@ -541,7 +520,7 @@ fn app_identity(hwnd: HWND, pid: u32, names: &mut BTreeMap<String, String>) -> O
         return Some(app);
     }
     let path = process_path(pid)?;
-    let name = names
+    let name = names.names
         .entry(path.clone())
         .or_insert_with(|| friendly_name(&path).unwrap_or_else(|| Path::new(&path).file_stem().unwrap_or_default().to_string_lossy().into_owned()));
     Some((path, name.clone()))
@@ -816,7 +795,7 @@ mod tests {
     fn one_process_can_have_browser_and_web_app_windows() {
         let _com = deskboxes_shell::com_mta();
         let pid = std::process::id();
-        let mut names = BTreeMap::new();
+        let mut names = AppNames::default();
         let mut identify = |h| app_identity(h, pid, &mut names).unwrap();
         unsafe {
             let window = || CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!(""), WS_POPUP, 0, 0, 10, 10, None, None, None, None).unwrap();
