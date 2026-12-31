@@ -292,6 +292,8 @@ pub struct Photos {
     pub gen: u64,
     pub files: Vec<std::path::PathBuf>,
     pub listed: bool,
+    /// Consecutive empty/unavailable lists; only those get a bounded, backed-off rescan.
+    empty_lists: u8,
     pub pos: usize,
     pub cur: Option<(std::path::PathBuf, r::Bitmap)>,
     /// The picture shown has no see-through parts (it hides the one before as it fades in).

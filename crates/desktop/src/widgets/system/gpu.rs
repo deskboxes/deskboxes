@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE};
+use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_NOT_FOUND};
 use windows::Win32::System::Performance::*;
 
 /// How long the thread waits to be asked again. (Another one costs next to nothing.)
@@ -51,11 +51,16 @@ fn cards_of(found: Vec<Found>) -> Vec<Card> {
     cards
 }
 
-fn found(f: &IDXGIFactory1) -> Vec<Found> {
+fn found(f: &IDXGIFactory1) -> windows::core::Result<Vec<Found>> {
     let mut v = vec![];
     unsafe {
-        while let Ok(a) = f.EnumAdapters1(v.len() as u32) {
-            let Ok(d) = a.GetDesc1() else { break };
+        loop {
+            let a = match f.EnumAdapters1(v.len() as u32) {
+                Ok(a) => a,
+                Err(e) if e.code() == DXGI_ERROR_NOT_FOUND => break,
+                Err(e) => return Err(e),
+            };
+            let d = a.GetDesc1()?;
             let end = d.Description.iter().position(|c| *c == 0).unwrap_or(d.Description.len());
             v.push(Found {
                 luid: (d.AdapterLuid.HighPart as u32 as u64) << 32 | d.AdapterLuid.LowPart as u64,
@@ -66,7 +71,7 @@ fn found(f: &IDXGIFactory1) -> Vec<Found> {
             });
         }
     }
-    v
+    Ok(v)
 }
 
 /// The card and the engine of it in a counter's name
@@ -129,30 +134,34 @@ impl Counters {
         }
     }
 
-    /// How busy the cards were since the last reading (None for the first one).
-    fn read(&mut self) -> Option<HashMap<u64, f32>> {
+    /// Rates since the last collection. A failed/warming-up counter is not measured idle.
+    fn read(&mut self) -> Result<HashMap<u64, f32>, u32> {
         unsafe {
-            match PdhCollectQueryData(self.query) {
-                0 => {}
-                // (No program uses any.)
-                PDH_NO_DATA => return Some(HashMap::new()),
-                _ => return None,
-            }
+            let status = PdhCollectQueryData(self.query);
+            if status != 0 { return Err(status); }
             let (mut size, mut n) = (0u32, 0u32);
-            if PdhGetFormattedCounterArrayW(self.counter, PDH_FMT_DOUBLE, &mut size, &mut n, None) != PDH_MORE_DATA {
-                return None;
+            match PdhGetFormattedCounterArrayW(self.counter, PDH_FMT_DOUBLE, &mut size, &mut n, None) {
+                PDH_MORE_DATA => {}
+                0 if n == 0 => return Ok(HashMap::new()),
+                e => return Err(e),
             }
             self.room.resize((size as usize).div_ceil(8), 0);
             let items = self.room.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_W;
-            if PdhGetFormattedCounterArrayW(self.counter, PDH_FMT_DOUBLE, &mut size, &mut n, Some(items)) != 0 {
-                return None;
-            }
+            let status = PdhGetFormattedCounterArrayW(self.counter, PDH_FMT_DOUBLE, &mut size, &mut n, Some(items));
+            if status != 0 { return Err(status); }
             // (One that was not there the last time has no value yet.)
             let known = |i: &&PDH_FMT_COUNTERVALUE_ITEM_W| matches!(i.FmtValue.CStatus, PDH_CSTATUS_VALID_DATA | PDH_CSTATUS_NEW_DATA);
             let values: Vec<(String, f64)> = std::slice::from_raw_parts(items, n as usize).iter().filter(known).filter_map(|i| Some((i.szName.to_string().ok()?, i.FmtValue.Anonymous.doubleValue))).collect();
-            Some(busy(values.iter().map(|(n, v)| (n.as_str(), *v))))
+            measured(n, &values)
         }
     }
+}
+
+// An empty *successful* array means no active engines. A nonempty array with no
+// usable engine values (e.g. the first rate collection) does not establish zero.
+fn measured(total: u32, values: &[(String, f64)]) -> Result<HashMap<u64, f32>, u32> {
+    let rates = busy(values.iter().map(|(n, v)| (n.as_str(), *v)));
+    if total > 0 && rates.is_empty() { Err(PDH_NO_DATA) } else { Ok(rates) }
 }
 
 impl Drop for Counters {
@@ -161,10 +170,33 @@ impl Drop for Counters {
     }
 }
 
+pub(super) enum Reading {
+    Measured { at: Instant, busy: HashMap<u64, f32> },
+    Unavailable,
+}
+
 #[derive(Default)]
 struct Got {
-    busy: Option<HashMap<u64, f32>>,
+    busy: Option<Reading>,
     failed: Option<Instant>,
+}
+
+impl Got {
+    fn record(&mut self, at: Instant, busy: Option<HashMap<u64, f32>>) {
+        self.busy = Some(match busy {
+            Some(busy) => Reading::Measured { at, busy },
+            None => Reading::Unavailable,
+        });
+    }
+
+    /// Keep a warming or temporarily empty query. Reopen a permanently invalid handle
+    /// after the same backoff as a failed open, and only if a visible meter still asks.
+    fn finish_read(&mut self, now: Instant, result: Result<HashMap<u64, f32>, u32>) -> bool {
+        let broken = matches!(&result, Err(e) if *e == PDH_INVALID_HANDLE);
+        self.record(now, result.ok());
+        if broken { self.failed = Some(now); }
+        !broken
+    }
 }
 
 fn worker(asked: Receiver<()>, got: &Mutex<Got>) {
@@ -172,22 +204,29 @@ fn worker(asked: Receiver<()>, got: &Mutex<Got>) {
         Ok(c) => c,
         Err(e) => {
             log::warn!("graphics card usage: no counters ({e:#x})");
-            got.lock().unwrap().failed = Some(crate::beat::now());
+            let now = Instant::now();
+            let mut state = got.lock().unwrap();
+            state.record(now, None);
+            state.failed = Some(now);
             return;
         }
     };
     while asked.recv_timeout(IDLE).is_ok() {
         while asked.try_recv().is_ok() {}
-        if let Some(busy) = counters.read() {
-            got.lock().unwrap().busy = Some(busy);
-        }
+        let busy = counters.read();
+        if !got.lock().unwrap().finish_read(Instant::now(), busy) { return; }
     }
+}
+
+enum CardList {
+    /// A successful enumeration, even when there were no real cards. No factory for test data.
+    Known(Option<IDXGIFactory1>, Vec<Card>),
+    FailedUntil(Instant),
 }
 
 #[derive(Default)]
 pub struct Reader {
-    /// The cards, and what tells when others are there (None: made up).
-    cards: RefCell<Option<(Option<IDXGIFactory1>, Vec<Card>)>>,
+    cards: RefCell<Option<CardList>>,
     worker: Option<Sender<()>>,
     got: Arc<Mutex<Got>>,
 }
@@ -195,24 +234,34 @@ pub struct Reader {
 impl Reader {
     /// The PC's graphics cards.
     pub fn cards(&self) -> Vec<Card> {
+        self.cards_with(Instant::now(), || {
+            let f = unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }.ok()?;
+            let cards = cards_of(found(&f).ok()?);
+            Some((Some(f), cards))
+        })
+    }
+
+    fn cards_with(&self, now: Instant, discover: impl FnOnce() -> Option<(Option<IDXGIFactory1>, Vec<Card>)>) -> Vec<Card> {
         let mut known = self.cards.borrow_mut();
-        if known.as_ref().is_some_and(|(f, _)| f.as_ref().is_some_and(|f| unsafe { !f.IsCurrent().as_bool() })) {
-            *known = None;
+        match known.as_ref() {
+            Some(CardList::Known(factory, cards)) if factory.as_ref().is_none_or(|f| unsafe { f.IsCurrent().as_bool() }) => return cards.clone(),
+            Some(CardList::FailedUntil(t)) if now < *t => return vec![],
+            _ => {}
         }
-        known
-            .get_or_insert_with(|| match unsafe { CreateDXGIFactory1::<IDXGIFactory1>() } {
-                Ok(f) => {
-                    let cards = cards_of(found(&f));
-                    (Some(f), cards)
-                }
-                Err(_) => (None, vec![]),
-            })
-            .1
-            .clone()
+        match discover() {
+            Some((factory, cards)) => {
+                *known = Some(CardList::Known(factory, cards.clone()));
+                cards
+            }
+            None => {
+                *known = Some(CardList::FailedUntil(now + RETRY));
+                vec![]
+            }
+        }
     }
 
     /// How busy the cards are, as read since this was called last. Asks for the next reading.
-    pub fn next(&mut self) -> Option<HashMap<u64, f32>> {
+    pub(super) fn next(&mut self) -> Option<Reading> {
         let (busy, failed) = {
             let mut got = self.got.lock().unwrap();
             (got.busy.take(), got.failed)
@@ -228,14 +277,14 @@ impl Reader {
             std::thread::spawn(move || worker(asked, &got));
             self.worker = Some(ask);
         }
-        None
+        busy
     }
 
     /// Cards of nobody's PC, by name.
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, test))]
     pub fn made_up(&mut self, names: &[&str]) {
         let found = names.iter().zip(1..).map(|(n, i)| Found { luid: i, name: n.to_string(), maker: 0, model: i as u32, software: false }).collect();
-        *self.cards.borrow_mut() = Some((None, cards_of(found)));
+        *self.cards.borrow_mut() = Some(CardList::Known(None, cards_of(found)));
     }
 }
 
@@ -309,6 +358,78 @@ mod tests {
         assert_eq!(of(&cards, &HashMap::new(), &cards[0].id), 0.0);
     }
 
+    #[test]
+    fn reliability_adapter_discovery_retries_failed_probe_but_caches_clean_empty_list() {
+        let r = Reader::default();
+        let start = Instant::now();
+        assert!(r.cards_with(start, || None).is_empty());
+        assert!(r.cards_with(start + Duration::from_secs(1), || panic!("don't retry on every paint")).is_empty());
+        assert_eq!(r.cards_with(start + RETRY, || Some((None, two()))), two(), "a temporary failure is not a permanent empty factory");
+        assert_eq!(r.cards_with(start + RETRY * 2, || panic!("keep successful snapshot")), two());
+
+        let empty = Reader::default();
+        assert!(empty.cards_with(start, || Some((None, vec![]))).is_empty());
+        assert!(empty.cards_with(start + RETRY * 2, || panic!("a known, current list may be empty")).is_empty());
+    }
+
+    #[test]
+    fn reliability_failed_read_is_not_a_held_percent_or_an_idle_zero() {
+        use super::super::{pct, Sys};
+        let now = Instant::now();
+        let mut sys = Sys::default();
+        sys.gpu.made_up(&["test card"]);
+        let widget = deskboxes_core::Widget::default();
+        let shown = |s: &Sys| pct(s.gpu_load(&widget).and_then(|v| v.back().copied()));
+        let mut results = Got::default();
+        results.record(now, Some(HashMap::from([(1, 0.64)])));
+        sys.accept_gpu(now, results.busy.take());
+        assert_eq!(shown(&sys), "64%");
+        let next = now + Duration::from_secs(1);
+        results.record(next, None);
+        sys.accept_gpu(next, results.busy.take());
+        assert_eq!(shown(&sys), "\u{2013}", "a completed failed read isn't 64% and it isn't 0%");
+        results.record(next, Some(HashMap::from([(1, 0.0)])));
+        sys.accept_gpu(next, results.busy.take());
+        assert_eq!(shown(&sys), "0%", "an actual idle reading");
+    }
+
+    #[test]
+    fn reliability_late_or_stalled_worker_does_not_make_an_old_reading_current() {
+        use super::super::Sys;
+        let now = Instant::now();
+        let mut sys = Sys::default();
+        sys.gpu.made_up(&["test card"]);
+        let sample = || Reading::Measured { at: now, busy: HashMap::from([(1, 0.73)]) };
+        let widget = deskboxes_core::Widget::default();
+        let shown = |s: &Sys| s.gpu_load(&widget).and_then(|v| v.back().copied());
+        sys.accept_gpu(now, Some(sample()));
+        sys.accept_gpu(now + Duration::from_secs(1), None); // next tick, worker still working
+        assert_eq!(shown(&sys), Some(0.73));
+        let later = now + Duration::from_secs(20);
+        sys.accept_gpu(later, None);
+        assert_eq!(shown(&sys), None, "20-second-old reading expired");
+        sys.accept_gpu(later, Some(sample()));
+        assert_eq!(shown(&sys), None, "old queued response after returning to widget");
+    }
+
+    #[test]
+    fn reliability_warming_idle_and_invalid_counter_are_distinct() {
+        let at = Instant::now();
+        let mut g = Got::default();
+        assert_eq!(measured(2, &[]), Err(PDH_NO_DATA)); // two instances, neither valid
+        assert!(g.finish_read(at, Err(PDH_NO_DATA)));
+        assert!(matches!(g.busy, Some(Reading::Unavailable)));
+        assert!(g.failed.is_none());
+        assert_eq!(measured(0, &[]), Ok(HashMap::new()));
+        let idle = measured(1, &[("pid_1_luid_0x0_0x1_phys_0_eng_0_engtype_3D".into(), 0.0)]);
+        assert_eq!(idle, Ok(HashMap::from([(1, 0.0)])));
+        assert!(g.finish_read(at, idle));
+        assert!(matches!(g.busy, Some(Reading::Measured { .. })));
+        assert!(!g.finish_read(at, Err(PDH_INVALID_HANDLE)));
+        assert_eq!(g.failed, Some(at));
+        assert!(matches!(g.busy, Some(Reading::Unavailable)));
+    }
+
     /// This PC's own cards, without administrator rights.
     #[test]
     fn this_pcs_cards_are_read() {
@@ -318,7 +439,7 @@ mod tests {
             return;
         }
         let busy = loop {
-            if let Some(b) = r.next() {
+            if let Some(Reading::Measured { busy: b, .. }) = r.next() {
                 break b;
             }
             assert!(Instant::now() < end, "no reading");
@@ -336,12 +457,12 @@ mod tests {
         let t = Instant::now();
         let mut c = Counters::open().unwrap();
         println!("opened in {:.1?}", t.elapsed());
-        c.read();
+        let _ = c.read();
         let mut took: Vec<Duration> = (0..20)
             .map(|_| {
                 std::thread::sleep(Duration::from_millis(200));
                 let t = Instant::now();
-                assert!(c.read().is_some());
+                assert!(c.read().is_ok());
                 t.elapsed()
             })
             .collect();

@@ -514,30 +514,38 @@ const PICTURE_EXT: &[&str] = &["jpg", "jpeg", "png", "bmp", "gif", "tif", "tiff"
 
 /// The pictures in `dir` (and its folders, `sub`), by path.
 pub fn list_photos(id: u32, gen: u64, dir: PathBuf, sub: bool) {
-    std::thread::spawn(move || {
-        let mut files = vec![];
-        let mut todo = vec![(dir, 0)];
-        'directories: while let Some((d, depth)) = todo.pop() {
-            let Ok(rd) = std::fs::read_dir(&d) else { continue };
-            for e in rd.flatten() {
-                let p = e.path();
-                let Ok(ft) = e.file_type() else { continue };
-                if ft.is_dir() {
-                    let hidden = p.file_name().and_then(|n| n.to_str()).map(|n| n.starts_with('.')).unwrap_or(true);
-                    if sub && depth < 6 && !hidden {
-                        todo.push((p, depth + 1));
-                    }
-                } else if p.extension().and_then(|x| x.to_str()).map(|x| PICTURE_EXT.iter().any(|e| x.eq_ignore_ascii_case(e))).unwrap_or(false) {
-                    files.push(p);
+    if std::thread::Builder::new().name("photo-list".into()).spawn(move || {
+        let files = photo_files(dir, sub);
+        post(Got::PhotoList { id, gen, files });
+    }).is_err() {
+        post(Got::PhotoList { id, gen, files: vec![] });
+    }
+}
+
+/// The file walk used by the listing thread, kept off the UI thread.
+pub(super) fn photo_files(dir: PathBuf, sub: bool) -> Vec<PathBuf> {
+    let mut files = vec![];
+    let mut todo = vec![(dir, 0)];
+    'directories: while let Some((d, depth)) = todo.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_dir() {
+                let hidden = p.file_name().and_then(|n| n.to_str()).map(|n| n.starts_with('.')).unwrap_or(true);
+                if sub && depth < 6 && !hidden {
+                    todo.push((p, depth + 1));
                 }
-                if files.len() >= 5000 {
-                    break 'directories;
-                }
+            } else if p.extension().and_then(|x| x.to_str()).map(|x| PICTURE_EXT.iter().any(|e| x.eq_ignore_ascii_case(e))).unwrap_or(false) {
+                files.push(p);
+            }
+            if files.len() >= 5000 {
+                break 'directories;
             }
         }
-        files.sort();
-        post(Got::PhotoList { id, gen, files });
-    });
+    }
+    files.sort();
+    files
 }
 
 /// Decode picture `path` turned upright (its camera's orientation), at about `px` (w, h)

@@ -33,6 +33,7 @@ pub struct Sys {
     pub up: VecDeque<f64>,
     pub mem: (u64, u64),
     gpu: gpu::Reader,
+    gpu_sampled_at: Option<Instant>,
     /// The use (0 to 1) of each graphics card each second, and of the busiest ("").
     gpus: HashMap<String, VecDeque<f32>>,
     /// Each drive shown: when it was looked at, and (used, all of it).
@@ -129,14 +130,28 @@ impl Sys {
             }
         }
         if need_gpu {
-            if let Some(busy) = self.gpu.next() {
-                let cards = self.gpu.cards();
-                for id in cards.iter().map(|c| c.id.as_str()).chain([""]) {
-                    push(self.gpus.entry(id.into()).or_default(), gpu::of(&cards, &busy, id));
-                }
-            }
+            let reading = self.gpu.next();
+            self.accept_gpu(now, reading);
         }
         true
+    }
+
+    fn accept_gpu(&mut self, now: Instant, reading: Option<gpu::Reading>) {
+        // Polls and the worker need not run in lockstep. Allow a short gap, but never
+        // present a failed read or a queued reading from before sleep as current.
+        const FRESH: std::time::Duration = std::time::Duration::from_secs(3);
+        if matches!(reading, Some(gpu::Reading::Unavailable)) || self.gpu_sampled_at.is_some_and(|t| now.saturating_duration_since(t) >= FRESH) {
+            self.gpus.clear();
+            self.gpu_sampled_at = None;
+        }
+        if let Some(gpu::Reading::Measured { at, busy }) = reading {
+            if now.saturating_duration_since(at) >= FRESH { return; }
+            self.gpu_sampled_at = Some(at);
+            let cards = self.gpu.cards();
+            for id in cards.iter().map(|c| c.id.as_str()).chain([""]) {
+                push(self.gpus.entry(id.into()).or_default(), gpu::of(&cards, &busy, id));
+            }
+        }
     }
 
     /// The PC's graphics cards.

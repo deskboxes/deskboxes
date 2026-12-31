@@ -288,8 +288,7 @@ impl App {
         Ok(())
     }
 
-    /// Photo frame `w` on this screen: its folder listed when it is new or another, the next
-    /// picture decoded when it is due.
+    /// List a new folder, revisit an empty one when its retry is due, or advance the slideshow.
     pub(super) fn photos_due(&mut self, w: &Widget) {
         let folder = if w.opt("folder").is_empty() { data::pictures_dir() } else { PathBuf::from(w.opt("folder")) };
         let sub = on(w, "sub", true);
@@ -300,11 +299,12 @@ impl App {
         let fill = w.opt("fit") != "fit";
         let shuffle = on(w, "shuffle", true);
         let st = self.wid.photos.entry((self.cur, w.id)).or_default();
-        if st.key != key {
-            self.wid.photo_gen += 1;
-            let gen = self.wid.photo_gen;
-            *st = Photos { key, gen, px, fill, every, shuffle, ..Default::default() };
-            data::list_photos(w.id, gen, folder, sub);
+        if st.take_list_request(&key, crate::beat::now()) {
+            if st.key != key {
+                self.wid.photo_gen += 1;
+                *st = Photos { key, gen: self.wid.photo_gen, px, fill, every, shuffle, ..Default::default() };
+            }
+            data::list_photos(w.id, st.gen, folder, sub);
             return;
         }
         let size_changed = st.px != px || st.fill != fill;
@@ -349,7 +349,7 @@ impl App {
     /// has been. Counted in, a time long past kept the timer at its fastest for good.)
     pub(super) fn photos_next(&self) -> Option<Instant> {
         let all = self.shown_widgets().filter(|w| w.kind == "photos").filter_map(|w| self.photos_of(w.id));
-        all.filter(|s| !s.loading && !s.files.is_empty()).filter_map(|s| s.next_at).min()
+        all.filter_map(Photos::next_due).min()
     }
 
     fn photo_load(st: &mut Photos, id: u32, i: usize) {
@@ -361,15 +361,10 @@ impl App {
         data::decode_photo(id, st.gen, st.files[st.pos].clone(), st.px, st.fill);
     }
 
-    pub(super) fn photos_listed(&mut self, id: u32, gen: u64, mut files: Vec<PathBuf>) {
+    pub(super) fn photos_listed(&mut self, id: u32, gen: u64, files: Vec<PathBuf>) {
         let Some(st) = self.wid.photos.values_mut().find(|s| s.gen == gen) else { return };
         log::info!("photo frame {id}: {} picture(s)", files.len());
-        if st.shuffle {
-            shuffled(&mut files);
-        }
-        st.files = files;
-        st.listed = true;
-        st.pos = 0;
+        st.finish_list(files, crate::beat::now());
         if st.px.0 > 0 {
             Self::photo_load(st, id, 0);
         }
@@ -425,6 +420,39 @@ impl App {
     }
 }
 
+impl Photos {
+    fn take_list_request(&mut self, key: &str, now: Instant) -> bool {
+        if self.key != key { return true; }
+        // Keep the empty-folder UI while checking, but never start two scans for this generation.
+        if self.listed && self.files.is_empty() && self.next_at.is_some_and(|at| now >= at) {
+            self.next_at = None;
+            return true;
+        }
+        false
+    }
+
+    fn next_due(&self) -> Option<Instant> {
+        (!self.loading).then_some(self.next_at).flatten()
+    }
+
+    fn finish_list(&mut self, mut files: Vec<PathBuf>, now: Instant) {
+        if self.shuffle { shuffled(&mut files); }
+        // An offline drive and a folder with no pictures can both become usable. Only revisit
+        // empty playlists on the active page/sidebar; back off 30s .. 5m after each finished scan.
+        self.next_at = if files.is_empty() {
+            let wait = (30u64 << self.empty_lists.min(4)).min(300);
+            self.empty_lists = self.empty_lists.saturating_add(1);
+            Some(now + Duration::from_secs(wait))
+        } else {
+            self.empty_lists = 0;
+            None
+        };
+        self.files = files;
+        self.listed = true;
+        self.pos = 0;
+    }
+}
+
 /// The pictures in a random order (Fisher–Yates, seeded by the clock).
 fn shuffled(files: &mut [PathBuf]) {
     let mut x = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(7) | 1;
@@ -433,5 +461,67 @@ fn shuffled(files: &mut [PathBuf]) {
         x ^= x >> 7;
         x ^= x << 17;
         files.swap(i, (x % (i as u64 + 1)) as usize);
+    }
+}
+
+#[cfg(test)]
+mod reliability {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn empty_scan_delays_are_bounded_and_reset_on_recovery() {
+        let mut s = Photos { key: "folder".into(), ..Default::default() };
+        let mut now = Instant::now();
+        for delay in [30, 60, 120, 240, 300, 300, 300] {
+            s.finish_list(vec![], now);
+            let due = now + Duration::from_secs(delay);
+            assert_eq!(s.next_due(), Some(due));
+            assert!(s.take_list_request("folder", due));
+            assert!(!s.take_list_request("folder", due));
+            now = due;
+        }
+        s.finish_list(vec!["example.png".into()], now);
+        assert!(s.next_due().is_none());
+        s.finish_list(vec![], now);
+        assert_eq!(s.next_due(), Some(now + Duration::from_secs(30)));
+    }
+
+    #[test]
+    fn empty_or_offline_folder_is_retried_without_relisting_a_good_playlist() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        }
+        let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("deskboxes-photo-relist-{}-{unique}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let scratch = Scratch(dir);
+        for case in ["empty", "returns"] {
+            let folder = scratch.0.join(case);
+            if case == "empty" { fs::create_dir(&folder).unwrap(); }
+            let key = format!("{}|true", folder.display());
+            let mut s = Photos::default();
+            let start = Instant::now();
+            assert!(s.take_list_request(&key, start));
+            s.key = key.clone();
+            assert!(!s.take_list_request(&key, start), "initial scan already in flight");
+            s.finish_list(data::photo_files(folder.clone(), true), start);
+            assert!(s.files.is_empty());
+            fs::create_dir_all(folder.join("nested")).unwrap();
+            let recovered = folder.join("nested").join("created.PNG");
+            fs::write(&recovered, b"synthetic path fixture; no decoding").unwrap();
+            fs::write(folder.join("ignore.txt"), b"irrelevant").unwrap();
+            let retry = s.next_due().expect("a settled empty list must schedule another check");
+            assert!(retry > start);
+            assert!(!s.take_list_request(&key, retry - Duration::from_millis(1)));
+            assert!(s.take_list_request(&key, retry));
+            assert_eq!(s.next_due(), None, "pending list can't spin the timer");
+            assert!(!s.take_list_request(&key, retry + Duration::from_secs(999)), "only one scan in flight");
+            s.finish_list(data::photo_files(folder, true), retry);
+            assert_eq!(s.files, [recovered]);
+            assert!(!s.take_list_request(&key, retry + Duration::from_secs(9999)), "no periodic scan of a populated playlist");
+            assert!(s.take_list_request("different folder", retry));
+        }
     }
 }
